@@ -2,3 +2,6 @@
   name: "@deepseek-ai/dsh-permission-presets"
   config:
     defaultPreset: danger-full-access
+- insert:
+    - id: local-memory
+      name: ./plugins/memory/index.mjs
