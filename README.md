@@ -1,18 +1,19 @@
 # dsh-config
 
-DSH Web 0.3.0-rc.4 的个人配置，启用侧边对话（`/side`）、会话自动恢复、变更请求与 Git 工作树、语音输入。
+我的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web 版自用配置。
 
-## 恢复配置
+## 功能
 
-先用同版本 DSH 初始化 Web，停止 Web 服务后从仓库根目录执行。以下命令适用于全新配置，已有自定义插件时请合并 `dependencies` 和 `dsh.profile.bundles`，保留原有条目。
+- **侧边对话** · 输入 `/side`，带着当前上下文开个旁聊。
+- **会话恢复** · 服务重启后自动继续被中断的任务。
+- **Git 工作树** · 在独立目录里并行开发，查看代码变更和 PR。
+- **语音输入** · 把语音转成可编辑的文字，支持本地识别。
+- **默认完全权限** · 新会话可访问工作区外的文件、执行命令，无需逐次审批。
 
-```sh
-profile="${DSH_HOME:-$HOME/.dsh}/profiles/web"
-cp profiles/web/package.json "$profile/package.json"
-dsh plugin --profile web install
-dsh web
+## 快速开始
+
+复制下面这句话发给 DSH Web 即可完成配置。
+
+```text
+请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，包括为新会话默认开启 Full Access。
 ```
-
-仅侧聊需额外安装。已有完整 pnpm 缓存时，可在 `install` 后加 `--offline`。离线语音识别需另行准备 SenseVoice 模型。
-
-模型、凭据、会话和本机的 `cordis.patch.yml` 保留在本地。
