@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import z from '@deepseek-ai/schemastery';
 
 export const name = 'message-edit-rewind';
-export const inject = ['sessions', 'systemPrompt'];
+export const inject = ['sessions'];
+export const Config = z.object({
+  enabled: z.boolean().default(true).volatile(),
+});
 
-const DEFAULT_MAX_HISTORY = 200;
 const MAX_PREVIEW_CHARS = 120;
 
 const cleanText = (value, max = MAX_PREVIEW_CHARS) =>
   String(value ?? '')
-    .replace(/<\/?message-edit-rewind[^>]*>/gi, '')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -30,13 +32,13 @@ export function isSubagentSession(session) {
 }
 
 /**
- * Parse a chat command for message edit / rewind.
+ * Parse `/rewind` or `/edit` command text (or command name + rawInput).
  *
  * Supported forms:
  * - `/rewind` or `/rewind -1`     -> rewind to before the last user message
  * - `/rewind <n>`                 -> rewind to before 1-based user message #<n>
  * - `/rewind -<k>`                -> rewind <k> user messages back
- * - `/rewind list`                -> list tracked user messages
+ * - `/rewind list`                -> list user messages
  * - `/edit <new text>`            -> edit the last user message and rewind to it
  * - `/edit #<n> <new text>`       -> edit 1-based user message #<n>
  * - `/edit -<k> <new text>`       -> edit the user message <k> turns back
@@ -53,7 +55,11 @@ export function parseRewindCommand(rawText) {
     if (/^list$/i.test(arg)) return { kind: 'list' };
     const numMatch = arg.match(/^#?(-?\d+)$/);
     if (!numMatch) {
-      return { kind: 'invalid', command: 'rewind', reason: 'Expected `/rewind`, `/rewind list`, `/rewind <n>`, or `/rewind -<k>`.' };
+      return {
+        kind: 'invalid',
+        command: 'rewind',
+        reason: 'Expected `/rewind`, `/rewind list`, `/rewind <n>`, or `/rewind -<k>`.',
+      };
     }
     const target = Number.parseInt(numMatch[1], 10);
     if (!Number.isInteger(target) || target === 0) {
@@ -66,7 +72,11 @@ export function parseRewindCommand(rawText) {
   if (editMatch) {
     const rest = (editMatch[1] ?? '').trim();
     if (!rest) {
-      return { kind: 'invalid', command: 'edit', reason: 'Expected `/edit <new text>` or `/edit #<n> <new text>`.' };
+      return {
+        kind: 'invalid',
+        command: 'edit',
+        reason: 'Expected `/edit <new text>` or `/edit #<n> <new text>`.',
+      };
     }
     const indexedMatch = rest.match(/^(?:#(\d+)|-(\d+))\s+([\s\S]+)$/);
     if (indexedMatch) {
@@ -75,7 +85,11 @@ export function parseRewindCommand(rawText) {
         : -Number.parseInt(indexedMatch[2], 10);
       const editedText = indexedMatch[3].trim();
       if (!Number.isInteger(target) || target === 0 || !editedText) {
-        return { kind: 'invalid', command: 'edit', reason: 'Turn index must be non-zero and replacement text must be non-empty.' };
+        return {
+          kind: 'invalid',
+          command: 'edit',
+          reason: 'Turn index must be non-zero and replacement text must be non-empty.',
+        };
       }
       return { kind: 'edit', target, text: editedText };
     }
@@ -97,7 +111,7 @@ export function resolveTargetTurn(turns, target = -1) {
 }
 
 /**
- * Extract non-command user turns from a raw SessionEvent log.
+ * Extract durable user turns from a raw SessionEvent log.
  */
 export function extractUserTurns(events, persistedEventCount) {
   if (!Array.isArray(events)) return [];
@@ -107,7 +121,7 @@ export function extractUserTurns(events, persistedEventCount) {
     const ev = stored[i];
     if (ev?.type !== 'user/message' || ev.data?.source?.kind !== 'user') continue;
     const text = extractText(ev.data?.content);
-    if (!text || parseRewindCommand(text) !== null) continue;
+    if (!text) continue;
     const seq = typeof ev.seq === 'number' ? ev.seq : i;
     turns.push({
       index: turns.length + 1,
@@ -121,31 +135,115 @@ export function extractUserTurns(events, persistedEventCount) {
   return turns;
 }
 
+function isDurableUserMessageEvent(ev) {
+  return (
+    ev?.type === 'user/message' &&
+    ev.data?.source?.kind === 'user' &&
+    extractText(ev.data?.content).length > 0
+  );
+}
+
+function spliceInsertsMessageId(ev, messageId) {
+  if (ev?.type !== 'agent/inbox/spliced' || !messageId) return false;
+  const inserted = ev.data?.inserted;
+  return Array.isArray(inserted) && inserted.some((msg) => msg?.id === messageId);
+}
+
 /**
- * Compute the inclusive cut index/seq right before the target user turn (and before
- * its immediately preceding `turn/start`, if any), and build the forked seed array.
+ * Compute the inclusive `atSeq` boundary right before the target user turn,
+ * keeping only completed turns before the target and excluding any
+ * `agent/inbox/spliced` / `turn/start` events belonging to the target turn.
+ *
+ * Returns `boundarySeq: -1` (and `isFirstMessageBoundary: true`) for the first
+ * user message in the session (no earlier durable user message exists).
  */
-export function buildRewindSeed(events, targetEventIndex, persistedEventCount) {
+export function computeRewindBoundary(events, targetEventIndex, persistedEventCount) {
   if (!Array.isArray(events)) return null;
   const stored = persistedEventCount === undefined ? events : events.slice(0, persistedEventCount);
   if (!Number.isInteger(targetEventIndex) || targetEventIndex < 0 || targetEventIndex >= stored.length) {
     return null;
   }
 
-  let cutExclusive = targetEventIndex;
-  if (cutExclusive > 0 && stored[cutExclusive - 1]?.type === 'turn/start') {
-    cutExclusive -= 1;
+  let prevUserIdx = -1;
+  for (let i = targetEventIndex - 1; i >= 0; i -= 1) {
+    if (isDurableUserMessageEvent(stored[i])) {
+      prevUserIdx = i;
+      break;
+    }
   }
 
-  const seed = stored.slice(0, cutExclusive);
-  const lastKept = seed.at(-1);
-  const boundarySeq = typeof lastKept?.seq === 'number' ? lastKept.seq : cutExclusive - 1;
+  // First user message in the session: create a fresh empty session rather than
+  // forking before turn 1 (which could inherit setup/inbox state).
+  if (prevUserIdx < 0) {
+    return {
+      cutExclusive: 0,
+      boundarySeq: -1,
+      isFirstMessageBoundary: true,
+      inheritedEventCount: 0,
+    };
+  }
+
+  let turnStartIdx = -1;
+  for (let i = targetEventIndex - 1; i > prevUserIdx; i -= 1) {
+    const type = stored[i]?.type;
+    if (type === 'turn/start') {
+      turnStartIdx = i;
+      break;
+    }
+    if (type === 'turn/end') {
+      break;
+    }
+  }
+
+  const turnBoundaryExclusive = turnStartIdx !== -1 ? turnStartIdx : targetEventIndex;
+
+  let prevTurnEndIdx = -1;
+  for (let i = turnBoundaryExclusive - 1; i >= prevUserIdx; i -= 1) {
+    if (stored[i]?.type === 'turn/end') {
+      prevTurnEndIdx = i;
+      break;
+    }
+  }
+
+  let cutExclusive;
+  if (prevTurnEndIdx !== -1) {
+    // Keep the previous completed turn and any non-turn/non-inbox standalone
+    // events that follow it, stopping before any inbox splice or next turn start.
+    cutExclusive = prevTurnEndIdx + 1;
+    while (cutExclusive < turnBoundaryExclusive) {
+      const type = stored[cutExclusive]?.type;
+      if (type === 'agent/inbox/spliced' || type === 'turn/start' || type === 'user/message') {
+        break;
+      }
+      cutExclusive += 1;
+    }
+  } else {
+    // Fallback when no turn/end marker exists between the previous and target user messages.
+    cutExclusive = turnBoundaryExclusive;
+    while (cutExclusive > prevUserIdx + 1 && stored[cutExclusive - 1]?.type === 'agent/inbox/spliced') {
+      cutExclusive -= 1;
+    }
+    const targetMessageId = stored[targetEventIndex]?.data?.id ?? null;
+    if (targetMessageId) {
+      for (let i = prevUserIdx + 1; i < cutExclusive; i += 1) {
+        if (spliceInsertsMessageId(stored[i], targetMessageId)) {
+          cutExclusive = i;
+          break;
+        }
+      }
+    }
+  }
+
+  const lastKept = cutExclusive > 0 ? stored[cutExclusive - 1] : undefined;
+  const boundarySeq = lastKept !== undefined
+    ? (typeof lastKept.seq === 'number' ? lastKept.seq : cutExclusive - 1)
+    : -1;
 
   return {
-    seed,
     cutExclusive,
     boundarySeq,
-    inheritedEventCount: seed.length,
+    isFirstMessageBoundary: boundarySeq < 0,
+    inheritedEventCount: cutExclusive,
   };
 }
 
@@ -178,19 +276,63 @@ async function resolveWorkspace(ctx, sourceHeader) {
   return undefined;
 }
 
-async function submitEditedText(ctx, childSessionId, editedText) {
+async function loadSessionSnapshot(ctx, session) {
+  const query = getService(ctx, 'sessionQuery');
+  if (query && typeof query.observeSession === 'function') {
+    const observed = await query.observeSession(session.id);
+    try {
+      const events = Array.isArray(observed.events)
+        ? observed.events
+        : typeof observed.data?.readEvents === 'function'
+          ? await observed.data.readEvents(0, (observed.cursor ?? -1) + 1)
+          : [];
+      return {
+        fromQuery: true,
+        header: observed.header ?? session.header ?? { id: session.id },
+        events,
+        persistedEventCount: observed.persistedEventCount,
+      };
+    } finally {
+      observed?.[Symbol.dispose]?.();
+    }
+  }
+
+  if (typeof session?.snapshotEvents === 'function') {
+    return {
+      fromQuery: true,
+      header: session.header ?? { id: session.id },
+      events: session.snapshotEvents(),
+      persistedEventCount: session.persistedEventCount,
+    };
+  }
+
+  return {
+    fromQuery: false,
+    header: session?.header ?? { id: session?.id },
+    events: [],
+    persistedEventCount: undefined,
+  };
+}
+
+async function submitEditedPrompt(ctx, childSessionId, editedText) {
   const controller = getService(ctx, 'sessionController');
-  if (controller && typeof controller.sendMessage === 'function') {
-    await controller.sendMessage(childSessionId, {
-      content: [{ type: 'text', text: editedText }],
-      source: { kind: 'user' },
-    });
+  if (controller && typeof controller.prompt === 'function') {
+    await controller.prompt(
+      {
+        requestId: randomUUID(),
+        sessionId: childSessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: editedText }],
+      },
+      { kind: 'user' },
+    );
     return true;
   }
+
   const agents = getService(ctx, 'agents');
   const childAgent = typeof agents?.get === 'function' ? agents.get(childSessionId) : undefined;
-  if (childAgent && typeof childAgent.submit === 'function') {
-    await childAgent.submit({
+  if (childAgent && typeof childAgent.followup === 'function') {
+    childAgent.followup({
       id: randomUUID(),
       role: 'user',
       source: { kind: 'user' },
@@ -198,38 +340,27 @@ async function submitEditedText(ctx, childSessionId, editedText) {
     });
     return true;
   }
-  if (childAgent?.inbox && typeof childAgent.inbox.push === 'function') {
-    childAgent.inbox.push({
-      id: randomUUID(),
-      role: 'user',
-      source: { kind: 'user' },
-      content: [{ type: 'text', text: editedText }],
-    });
-    return true;
-  }
+
   return false;
 }
 
-function formatNotice(notice) {
-  if (!notice) return '';
-  const lines = [
-    '<message-edit-rewind status="ephemeral">',
-    'The user just invoked a message-edit-rewind host command. Report the result below concisely and do not execute unrelated tasks:',
-    cleanText(notice, 1200),
-    '</message-edit-rewind>',
-  ];
-  return lines.join('\n');
+function readEnabled(config) {
+  const entry = config?.enabled;
+  if (entry && typeof entry.get === 'function') return Boolean(entry.get());
+  if (typeof entry === 'boolean') return entry;
+  return true;
 }
 
-export function apply(ctx, config = {}) {
-  const maxHistory = Number.isInteger(config.maxHistory) && config.maxHistory > 0
-    ? config.maxHistory
-    : DEFAULT_MAX_HISTORY;
-
-  const sessionTurns = new Map();
-  const sessionNotices = new Map();
-  const sessionChains = new Map();
+export function apply(ctx, config) {
   let disposed = false;
+
+  if (typeof ctx?.inject === 'function') {
+    ctx.inject(['settings'], (child) => {
+      child.effect?.(() => child.settings.configure({ auto: false }, ctx.fiber));
+    });
+  } else if (ctx?.settings && typeof ctx.settings.configure === 'function') {
+    ctx.effect?.(() => ctx.settings.configure({ auto: false }, ctx.fiber));
+  }
 
   const emitEvent = (eventName, payload) => {
     if (typeof ctx?.emit === 'function') {
@@ -241,67 +372,18 @@ export function apply(ctx, config = {}) {
     }
   };
 
-  const getTrackedTurns = (sessionId) => {
-    let list = sessionTurns.get(sessionId);
-    if (!list) {
-      list = [];
-      sessionTurns.set(sessionId, list);
-    }
-    return list;
-  };
-
-  const recordTurn = (sessionId, event) => {
-    const text = extractText(event?.data?.content);
-    if (!text || parseRewindCommand(text) !== null) return;
-    const list = getTrackedTurns(sessionId);
-    const seq = typeof event.seq === 'number' ? event.seq : list.length;
-    const id = event.data?.id ?? null;
-    if (list.some((t) => (id && t.id === id) || (typeof event.seq === 'number' && t.seq === seq))) {
-      return;
-    }
-    list.push({
-      index: list.length + 1,
-      seq,
-      eventIndex: list.length,
-      id,
-      text,
-      preview: cleanText(text),
-    });
-    if (list.length > maxHistory) {
-      list.splice(0, list.length - maxHistory);
-      for (let i = 0; i < list.length; i += 1) list[i].index = i + 1;
-    }
-  };
-
-  async function loadSessionSnapshot(session) {
-    const query = getService(ctx, 'sessionQuery');
-    if (query && typeof query.observeSession === 'function') {
-      const observed = await query.observeSession(session.id);
-      try {
-        const end = (observed.cursor ?? -1) + 1;
-        const events = end > 0 ? await observed.data.readEvents(0, end) : [];
-        return {
-          fromQuery: true,
-          header: observed.header ?? session.header ?? { id: session.id },
-          events,
-          persistedEventCount: observed.persistedEventCount,
-          projections: observed.projections,
-        };
-      } finally {
-        observed?.[Symbol.dispose]?.();
-      }
-    }
-    return {
-      fromQuery: false,
-      header: session.header ?? { id: session.id },
-      events: null,
-      persistedEventCount: undefined,
-      projections: undefined,
-    };
-  }
-
   async function executeRequest(session, request) {
     if (disposed) return { ok: false, code: 'disposed', message: 'Plugin is unloading.' };
+    if (!readEnabled(config)) {
+      const err = {
+        kind: request?.kind ?? 'unknown',
+        sourceSessionId: session?.id ?? null,
+        code: 'disabled',
+        message: 'Message edit/rewind is disabled in settings.',
+      };
+      emitEvent('message-edit-rewind/error', err);
+      return { ok: false, ...err };
+    }
     if (!session?.id) return { ok: false, code: 'invalid-session', message: 'Session is required.' };
     if (isSubagentSession(session)) {
       const err = {
@@ -310,7 +392,6 @@ export function apply(ctx, config = {}) {
         code: 'subagent-unsupported',
         message: 'Message edit/rewind is not supported in subagent sessions.',
       };
-      sessionNotices.set(session.id, err.message);
       emitEvent('message-edit-rewind/error', err);
       return { ok: false, ...err };
     }
@@ -322,7 +403,6 @@ export function apply(ctx, config = {}) {
         code: 'invalid-command',
         message: request.reason,
       };
-      sessionNotices.set(session.id, err.message);
       emitEvent('message-edit-rewind/error', err);
       return { ok: false, ...err };
     }
@@ -334,25 +414,22 @@ export function apply(ctx, config = {}) {
         code: 'invalid-command',
         message: `Unsupported request kind: ${String(request.kind ?? 'unknown')}`,
       };
-      sessionNotices.set(session.id, err.message);
       emitEvent('message-edit-rewind/error', err);
       return { ok: false, ...err };
     }
 
-    const snapshot = await loadSessionSnapshot(session);
-    const turns = snapshot.fromQuery
-      ? extractUserTurns(snapshot.events, snapshot.persistedEventCount)
-      : getTrackedTurns(session.id);
+    const snapshot = await loadSessionSnapshot(ctx, session);
+    const turns = extractUserTurns(snapshot.events, snapshot.persistedEventCount);
 
     if (request.kind === 'list') {
       const summary = turns.length === 0
-        ? 'No rewindable user messages recorded in this session.'
-        : turns.map((t) => `#${t.index} (seq ${t.seq}): ${t.preview}`).join(' | ');
+        ? 'No rewindable user messages in this session.'
+        : turns.map((t) => `#${t.index} (seq ${t.seq}): ${t.preview}`).join('\n');
       const payload = {
         sourceSessionId: session.id,
         turns: turns.map(({ index, seq, id, preview }) => ({ index, seq, id, preview })),
+        summary,
       };
-      sessionNotices.set(session.id, `Rewindable turns (${turns.length}): ${summary}`);
       emitEvent('message-edit-rewind/listed', payload);
       return { ok: true, ...payload };
     }
@@ -365,7 +442,6 @@ export function apply(ctx, config = {}) {
         code: 'target-not-found',
         message: `Target turn ${String(request.target ?? -1)} not found (session has ${turns.length} user turn(s)).`,
       };
-      sessionNotices.set(session.id, err.message);
       emitEvent('message-edit-rewind/error', err);
       return { ok: false, ...err };
     }
@@ -379,118 +455,92 @@ export function apply(ctx, config = {}) {
         code: 'empty-edit',
         message: 'Edited message text must be non-empty.',
       };
-      sessionNotices.set(session.id, err.message);
       emitEvent('message-edit-rewind/error', err);
       return { ok: false, ...err };
     }
 
-    const agents = getService(ctx, 'agents');
-    const canFork = snapshot.fromQuery && agents && typeof agents.create === 'function';
-
-    if (!canFork) {
-      const result = {
-        kind: request.kind,
-        sourceSessionId: session.id,
-        targetIndex,
-        targetSeq: targetTurn.seq,
-        boundarySeq: targetTurn.seq > 0 ? targetTurn.seq - 1 : -1,
-        childSessionId: null,
-        editedText: editedText ?? null,
-        submitted: false,
-        mode: 'plan-only',
-        turnCount: turns.length,
-      };
-      sessionNotices.set(
-        session.id,
-        `Prepared ${request.kind} plan for turn #${targetIndex} (seq ${targetTurn.seq}), but host fork services (sessionQuery/agents) are unavailable in this runtime.`,
-      );
-      emitEvent('message-edit-rewind/completed', result);
-      return { ok: true, ...result };
-    }
-
-    const built = buildRewindSeed(snapshot.events, targetTurn.eventIndex, snapshot.persistedEventCount);
-    if (!built) {
+    const boundary = computeRewindBoundary(snapshot.events, targetTurn.eventIndex, snapshot.persistedEventCount);
+    if (!boundary) {
       const err = {
         kind: request.kind,
         sourceSessionId: session.id,
-        code: 'seed-build-failed',
+        code: 'boundary-failed',
         message: `Could not compute rewind boundary for turn #${targetIndex}.`,
       };
-      sessionNotices.set(session.id, err.message);
       emitEvent('message-edit-rewind/error', err);
       return { ok: false, ...err };
     }
 
-    const childId = `session-${randomUUID()}`;
-    const defaults = getService(ctx, 'agentDefaultModel');
-    const agentOptions = defaults && typeof defaults.currentSelection === 'function'
-      ? {
-          get provider() { return defaults.currentSelection().provider; },
-          get model() { return defaults.currentSelection().model; },
-          get reasoningEffort() { return defaults.currentSelection().reasoningEffort; },
-        }
-      : undefined;
+    const controller = getService(ctx, 'sessionController');
+    if (!controller) {
+      const err = {
+        kind: request.kind,
+        sourceSessionId: session.id,
+        code: 'controller-unavailable',
+        message: 'Host sessionController service is unavailable.',
+      };
+      emitEvent('message-edit-rewind/error', err);
+      return { ok: false, ...err };
+    }
 
-    const titlePrefix = request.kind === 'edit' ? 'Edited' : 'Rewound';
-    const childTitle = `${titlePrefix} from #${targetIndex}`;
-    const presets = getService(ctx, 'agentPresets');
-    const agentPreset = presets && typeof presets.resolve === 'function'
-      ? (await presets.resolve(snapshot.projections?.values?.agentPreset ?? undefined))?.id
-      : undefined;
-
-    await agents.create({
-      sessionId: childId,
-      seed: built.seed,
-      parentSource: { sessionId: session.id, endSeq: built.cutExclusive },
-      inheritedEventCount: built.inheritedEventCount,
-      meta: {
-        ...(snapshot.header?.cwd === undefined ? {} : { cwd: snapshot.header.cwd }),
-        isSeeded: true,
-        origin: 'rewind',
-        parentSession: session.id,
-        ...(agentPreset === undefined ? {} : { agentPreset }),
-      },
-      ...(agentOptions ? { agentOptions } : {}),
-      setup: async (agentCtx, agent) => {
-        agent?.inbox?.clear?.();
-        const titles = getService(agentCtx, 'sessionTitle');
-        if (titles && typeof titles.rename === 'function') {
-          try {
-            titles.rename(agent.session, childTitle);
-          } catch {
-            // Ignore title validation failures.
-          }
-        } else if (typeof agent?.session?.append === 'function') {
-          agent.session.append('session/title', {
-            title: childTitle,
-            messageSeqs: [],
-            source: { kind: 'user' },
-          });
-        }
-        if (presets && agentPreset !== undefined && typeof presets.mount === 'function') {
-          await presets.mount(agentCtx, agentPreset);
-        }
-      },
-    });
-
-    let workspaceAttached = false;
-    try {
-      const workspace = await resolveWorkspace(ctx, { id: session.id, ...snapshot.header });
-      if (workspace && typeof workspace.attachSession === 'function') {
-        await workspace.attachSession(childId);
-        workspaceAttached = true;
+    let childId;
+    if (boundary.isFirstMessageBoundary) {
+      if (typeof controller.create !== 'function') {
+        const err = {
+          kind: request.kind,
+          sourceSessionId: session.id,
+          code: 'create-unavailable',
+          message: 'Host sessionController.create is unavailable for first-message rewind.',
+        };
+        emitEvent('message-edit-rewind/error', err);
+        return { ok: false, ...err };
       }
-    } catch {
-      // Fork already succeeded; workspace attachment failure is non-fatal.
+      const workspace = await resolveWorkspace(ctx, { id: session.id, ...snapshot.header });
+      const createReq = {
+        ...(workspace?.id !== undefined
+          ? { workspaceId: workspace.id }
+          : snapshot.header?.cwd !== undefined
+            ? { cwd: snapshot.header.cwd }
+            : {}),
+        ...(typeof snapshot.header?.agentPreset === 'string' && snapshot.header.agentPreset.length > 0
+          ? { agentPreset: snapshot.header.agentPreset }
+          : {}),
+      };
+      const created = await controller.create(createReq);
+      childId = created?.sessionId;
+    } else {
+      if (typeof controller.fork !== 'function') {
+        const err = {
+          kind: request.kind,
+          sourceSessionId: session.id,
+          code: 'fork-unavailable',
+          message: 'Host sessionController.fork is unavailable.',
+        };
+        emitEvent('message-edit-rewind/error', err);
+        return { ok: false, ...err };
+      }
+      // Omit `origin`: Host sessionController.fork accepts omitted origin or "side" only.
+      const forked = await controller.fork({
+        sessionId: session.id,
+        atSeq: boundary.boundarySeq,
+      });
+      childId = forked?.sessionId;
+    }
+
+    if (!childId) {
+      const err = {
+        kind: request.kind,
+        sourceSessionId: session.id,
+        code: 'child-creation-failed',
+        message: 'Fork did not return a child session ID.',
+      };
+      emitEvent('message-edit-rewind/error', err);
+      return { ok: false, ...err };
     }
 
     let submitted = false;
     if (request.kind === 'edit' && editedText) {
-      try {
-        submitted = await submitEditedText(ctx, childId, editedText);
-      } catch {
-        submitted = false;
-      }
+      submitted = await submitEditedPrompt(ctx, childId, editedText);
     }
 
     const result = {
@@ -498,102 +548,77 @@ export function apply(ctx, config = {}) {
       sourceSessionId: session.id,
       targetIndex,
       targetSeq: targetTurn.seq,
-      boundarySeq: built.boundarySeq,
+      boundarySeq: boundary.boundarySeq,
+      isFirstMessageBoundary: boundary.isFirstMessageBoundary,
       childSessionId: childId,
       editedText: editedText ?? null,
       submitted,
-      workspaceAttached,
-      mode: 'fork',
       turnCount: turns.length,
     };
 
-    const noticeText = request.kind === 'edit'
-      ? `Created rewound fork "${childId}" before turn #${targetIndex} (seq ${targetTurn.seq})${submitted ? ' and submitted the edited prompt.' : '. Open that session to send the edited prompt.'}`
-      : `Created rewound fork "${childId}" before turn #${targetIndex} (seq ${targetTurn.seq}). Open that session to continue from the rewound state.`;
-    sessionNotices.set(session.id, noticeText);
     emitEvent('message-edit-rewind/completed', result);
     return { ok: true, ...result };
   }
 
-  function enqueue(session, request) {
-    const prev = sessionChains.get(session.id) ?? Promise.resolve();
-    const task = prev.then(() => executeRequest(session, request)).catch((error) => {
-      const err = {
-        kind: request.kind ?? 'unknown',
-        sourceSessionId: session.id,
-        code: 'internal-error',
-        message: String(error?.message ?? error),
+  function registerHostCommands(scope) {
+    const commands = getService(scope, 'commands');
+    if (!commands || typeof commands.register !== 'function') return;
+
+    const toCommandResult = (res) => {
+      if (!res.ok) {
+        return { kind: 'error', text: res.message ?? 'Message edit/rewind failed.' };
+      }
+      if (res.turns) {
+        return { kind: 'success', text: res.summary };
+      }
+      if (res.kind === 'edit') {
+        return {
+          kind: 'success',
+          text: `Forked session ${res.childSessionId} before turn #${res.targetIndex}${res.submitted ? ' and submitted the edited prompt.' : '.'}`,
+        };
+      }
+      return {
+        kind: 'success',
+        text: `Forked session ${res.childSessionId} before turn #${res.targetIndex}.`,
       };
-      sessionNotices.set(session.id, `message-edit-rewind failed: ${err.message}`);
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
-    });
-    const settled = task.then(() => undefined, () => undefined);
-    sessionChains.set(session.id, settled);
-    void settled.finally(() => {
-      if (sessionChains.get(session.id) === settled) sessionChains.delete(session.id);
-    });
-    return task;
+    };
+
+    scope.effect(() => commands.register({
+      definitionId: 'dsh-plugin-message-edit-rewind:rewind',
+      name: 'rewind',
+      description: 'Rewind conversation into a forked session before a previous user message',
+      input: { hint: '[list | <n> | -<k>]' },
+      handler: async (invocation) => {
+        const line = invocation.rawInput?.trim() ? `/rewind ${invocation.rawInput.trim()}` : '/rewind';
+        const parsed = parseRewindCommand(line);
+        const session = invocation.agent?.session ?? { id: invocation.agent?.id };
+        const res = await executeRequest(session, parsed);
+        return toCommandResult(res);
+      },
+    }), 'message-edit-rewind: /rewind host command');
+
+    scope.effect(() => commands.register({
+      definitionId: 'dsh-plugin-message-edit-rewind:edit',
+      name: 'edit',
+      description: 'Edit a previous user message in a forked session and rerun from that turn',
+      input: { hint: '[#<n> | -<k>] <new message>' },
+      handler: async (invocation) => {
+        const line = invocation.rawInput?.trim() ? `/edit ${invocation.rawInput.trim()}` : '/edit';
+        const parsed = parseRewindCommand(line);
+        const session = invocation.agent?.session ?? { id: invocation.agent?.id };
+        const res = await executeRequest(session, parsed);
+        return toCommandResult(res);
+      },
+    }), 'message-edit-rewind: /edit host command');
   }
 
-  ctx.systemPrompt.context({
-    name: 'message-edit-rewind',
-    order: 950,
-    interpolate: false,
-    text: ({ session }) => {
-      try {
-        if (!session?.id || isSubagentSession(session)) return '';
-        return formatNotice(sessionNotices.get(session.id));
-      } catch {
-        return '';
-      }
-    },
-  });
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['commands'], registerHostCommands);
+  } else {
+    registerHostCommands(ctx);
+  }
 
-  const offSessionEvent = ctx.on('session/event', (session, event) => {
-    try {
-      if (disposed || !session?.id || !event) return;
-      if (event.type !== 'user/message' || event.data?.source?.kind !== 'user') return;
-
-      const text = extractText(event.data?.content);
-      if (!text) return;
-
-      const isReplayed = Boolean(event.replayed || event.data?.replayed || session.replaying);
-      const parsed = parseRewindCommand(text);
-
-      if (parsed === null) {
-        if (!isReplayed) sessionNotices.delete(session.id);
-        recordTurn(session.id, event);
-        return;
-      }
-
-      if (isReplayed) return;
-      void enqueue(session, parsed);
-    } catch {
-      // Safe failure: never break host event loop.
-    }
-  });
-
-  const offRequest = ctx.on('message-edit-rewind/request', (request) => {
-    try {
-      if (disposed || !request?.sessionId) return;
-      const session = ctx.sessions?.get?.(request.sessionId) ?? { id: request.sessionId, header: request.header ?? {} };
-      const parsed = request.kind
-        ? request
-        : parseRewindCommand(request.command ?? '');
-      if (!parsed) return;
-      void enqueue(session, parsed);
-    } catch {
-      // Safe failure.
-    }
-  });
-
-  ctx.effect(() => () => {
+  ctx.effect?.(() => () => {
     disposed = true;
-    if (typeof offSessionEvent === 'function') offSessionEvent();
-    if (typeof offRequest === 'function') offRequest();
-    sessionTurns.clear();
-    sessionNotices.clear();
-    sessionChains.clear();
-  });
+  }, 'message-edit-rewind: host lifecycle');
 }

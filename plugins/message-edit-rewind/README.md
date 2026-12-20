@@ -1,56 +1,39 @@
 # message-edit-rewind
 
-Zero-dependency DSH Web Host + Client plugin (`plugins/message-edit-rewind`) for editing or rewinding any previous user message into a forked session.
+DSH Web Host + Client plugin bundle (`plugins/message-edit-rewind`) for editing or rewinding any durable user message into a forked session.
 
 ## Web Client Features (`./client`)
 
-- **Per-message Edit / Rewind actions**: Registers in `conversation.chat.user-actions` (and user-message `contextMenus`) so you can click **Edit** or **Rewind** on an existing user message.
-- **Draft Editor Dock**: Registers in `conversation.input.dock` to edit the selected user message draft and click **Fork & Rerun** (or **Fork & Rewind**), dispatching the command through `ctx.remote.session.sendMessage`.
-- **Slash Commands**: Registers `/edit` and `/rewind` via `ctx.commandUi.register`.
-- **Settings Toggle**: Registers a visible **Message Edit & Rewind** toggle in `settings.general.item` (persisted via `ctx.settingsScope` with `localStorage` fallback).
+- **Inline Edit / Rewind actions**: Registers in `conversation.chat.user-actions` (receiving `{ messageId }` plus session-scoped `sessionId` and `useChat`), resolves durable `node.kind === 'user'` messages from `ChatNodeStore` (`snapshot.nodes` + `snapshot.order`), and computes the inclusive `atSeq` boundary before the target user turn.
+- **Draft Editor Dock**: Registers in `conversation.input.dock`:
+  - **Edit**: forks before the target message via `ctx.uiWorkspace.forkSession` / `ctx.sessions.fork` with a non-negative `atSeq` (or creates a fresh session in the same workspace via `ctx.sessions.create` for the first-message boundary), sends the edited text via `ctx.remote.session.prompt` (or `ctx.sessions.binding(childId).session.prompt`), and opens the child via `ctx.uiWorkspace.openSession`.
+  - **Rewind**: forks before the target message (or creates a fresh session for the first-message boundary) and opens the child via `ctx.uiWorkspace.openSession` without sending.
+- **Settings Toggle**: Uses `ctx.configForms.get('message-edit-rewind')` with `ctx.configForms.whileServed(['message-edit-rewind'], ...)` to register a **Message Edit & Rewind** `Switch` row (from `@deepseek-ai/dsh-client-ui-primitives/client`) in `settings.general.group.interaction.item`, saving changes via `form.set('enabled', next)`.
 
-## Host Commands & Events (`.`)
+## Host Features (`.`)
 
-Send any of the following as a user message (or dispatch via the `message-edit-rewind/request` Cordis event):
+- **Volatile Config**: Exports `Config = z.object({ enabled: z.boolean().default(true).volatile() })` using `@deepseek-ai/schemastery`, calls `settings.configure({ auto: false }, ctx.fiber)`, and reads `config.enabled` live on every invocation so disabling blocks Host commands/actions immediately.
+- **Host Commands**: Registers `/rewind` and `/edit` via `ctx.commands.register` (without colliding client `commandUi` entries):
+  - `/rewind list` — list durable user turns (`#1`, `#2`, ...) and their sequence numbers.
+  - `/rewind`, `/rewind <n>`, `/rewind -<k>` — fork an ordinary child session cut right before the target user turn (or create a fresh session in the same workspace at the first-message boundary).
+  - `/edit <new text>`, `/edit #<n> <new text>`, `/edit -<k> <new text>` — fork before the target turn and submit `<new text>` via `sessionController.prompt`.
 
-- `/rewind list` — list indexed user turns (`#1`, `#2`, ...) and their sequence numbers.
-- `/rewind` or `/rewind -1` — fork a rewound session cut right before the last user turn.
-- `/rewind <n>` — fork a rewound session cut right before 1-based user turn `#<n>`.
-- `/rewind -<k>` — fork a rewound session cut `<k>` user turns back.
-- `/edit <new text>` — rewind to before the last user turn in a forked session and submit `<new text>`.
-- `/edit #<n> <new text>` — rewind to before 1-based user turn `#<n>` and submit `<new text>`.
-- `/edit -<k> <new text>` — rewind `<k>` user turns back and submit `<new text>`.
+## Bundle Registration
 
-## Cordis Events
-
-- **Input**: `message-edit-rewind/request` with `{ sessionId, kind, target?, text? }` or `{ sessionId, command }`.
-- **Outputs**:
-  - `message-edit-rewind/listed` — `{ sourceSessionId, turns }`
-  - `message-edit-rewind/completed` — `{ kind, sourceSessionId, targetIndex, targetSeq, boundarySeq, childSessionId, editedText, submitted, workspaceAttached, mode, turnCount }`
-  - `message-edit-rewind/error` — `{ kind, sourceSessionId, code, message }`
-
-## Registration
-
-Local relative-path patch (for development/testing):
-
-```bash
-dsh web --patch ./profiles/web/message-edit-rewind.patch.yml
-```
-
-Profile patch (`profiles/web/cordis.patch.yml`) registers:
+`plugins/message-edit-rewind/package.json` exports `./cordis.patch.yml` and declares `dsh.bundle.patch: "./cordis.patch.yml"`, which inserts:
 
 ```yaml
 - insert:
     - id: message-edit-rewind
-      name: ./plugins/message-edit-rewind/index.mjs
+      name: dsh-plugin-message-edit-rewind
 ```
 
-## Public API Limitations
+Profile bundle (`profiles/web/package.json`):
 
-1. **No full browser UI from a standalone `.mjs` plugin**:
-   DSH Web's client UI extensions (`@deepseek-ai/dsh-client-ui-commands`, `slots`, `contextMenus`, React views, and Typert RPC bridges, as used by `@deepseek-ai/dsh-client-ui-sidechat`) require a bundled npm package declaring `dsh.client` (`platform: "web"`) and `exports["./client"]`. A standalone `.mjs` plugin loaded via `cordis.patch.yml` runs strictly on the Node.js **Host**, so it cannot render inline edit/rewind buttons on message bubbles, open client dialogs, or intercept `/edit` / `/rewind` in the browser input before submission.
-   - **Mitigation**: The plugin provides a reliable Host command/event core and injects an ephemeral `<message-edit-rewind status="ephemeral">` system-prompt notice on command turns so the assistant can report the forked session ID or turn list back to the user, and clears the notice on the next ordinary user turn.
-2. **Append-only session logs (fork-based rewind, not in-place truncation)**:
-   DSH's public Host session APIs do not support mutating or truncating an existing session's persisted log in place. Rewind/edit therefore creates a new seeded child session via `ctx.agents.create` (attached to the source workspace when `workspaceRegistry` is available) cut before the target `user/message` (and its preceding `turn/start`). If `sessionQuery` or `agents.create` are unavailable in the host runtime, the plugin degrades safely to `mode: "plan-only"` and emits the computed cut boundary without failing.
-3. **Subagent sessions**:
-   Subagent sessions (`origin: "subagent"`) are refused with `code: "subagent-unsupported"`, consistent with DSH's fork rules.
+- Adds `"dsh-plugin-message-edit-rewind": "file:../../plugins/message-edit-rewind"` to `dependencies` and `"dsh-plugin-message-edit-rewind"` to `dsh.profile.bundles`.
+
+Install via CLI into a web profile:
+
+```bash
+dsh plugin --profile web add file:/path/to/plugins/message-edit-rewind
+```
