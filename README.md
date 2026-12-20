@@ -11,11 +11,12 @@
 - **默认完全权限** · 新会话可访问工作区外的文件、执行命令，无需逐次审批。
 - **[跨会话记忆](plugins/memory/README.md)** · 在不同对话之间记住个人偏好和当前项目约定，支持在「设置 → 记忆」随时开关。
 - **[消息编辑与回退](plugins/message-edit-rewind/README.md)** · 在已发送的消息上悬停编辑、右键编辑或从此消息分叉，不破坏原对话历史。
+- **[任务完成提醒](plugins/task-completion-notify/README.md)** · 后台任务完成后通过系统通知或页内提示提醒你回来，点击直达对应会话，支持在「设置 → 通用设置 → 通知」随时开关。
 
 ## 快速开始
 
 复制下面这句话发给 DSH：
 
 ```text
-请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，安装跨会话记忆和消息编辑与回退插件，并为新会话默认开启 Full Access。
+请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，安装跨会话记忆、消息编辑与回退和任务完成提醒插件，并为新会话默认开启 Full Access。
 ```
