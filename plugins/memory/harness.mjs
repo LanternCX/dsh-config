@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { apply, createMemoryManager } from './index.mjs';
+import { apply, Config, createMemoryManager, name as PLUGIN_ID } from './index.mjs';
+
+const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
 
 export const makeAgent = (provider = 'deepseek', model = 'deepseek-chat') => ({
   model: { current: () => ({ provider, model }) },
@@ -31,20 +33,50 @@ export const turnEnd = (kind = 'completed') => ({
   data: { reason: { kind } },
 });
 
-export const requestHeader = (provider, model) => ({
+export const requestHeader = (provider, model, extraConfig = {}) => ({
   type: 'request/header',
+  data: {
+    header: {
+      config: { provider, model, ...extraConfig },
+    },
+    reason: 'initial',
+  },
+});
+
+export const requestContext = (provider, model) => ({
+  type: 'request/context',
   data: { provider, model },
 });
 
+function resolvePluginConfig(rawConfig) {
+  const result = Config['~standard'].validate(rawConfig ?? {});
+  if (result.issues) {
+    throw new TypeError(`Invalid local-memory config: ${JSON.stringify(result.issues)}`);
+  }
+  return result.value;
+}
+
 /**
  * Headless Cordis-compatible harness for validating the local-memory plugin
- * without starting DSH Web or a browser.
+ * using the real DSH volatile Config + SettingsForms shapes.
  */
-export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }, useStreamFallback = false } = {}) {
+export function createMemoryHarness({
+  home,
+  llmImpl,
+  config = { debounceMs: 15 },
+  useStreamFallback = false,
+} = {}) {
   const listeners = new Map();
   const cleanups = [];
+  const services = new Map();
+  const settingsPolicies = new Map();
   let promptSpec = null;
   const llmCalls = [];
+
+  const fiber = { uid: 1, ctx: null };
+  let rawConfig = { ...config };
+  const effectiveConfig = resolvePluginConfig(rawConfig);
+  let revision = 0;
 
   const defaultStream = async function* () {
     yield { type: 'text-delta', text: '{"memories":[]}' };
@@ -70,12 +102,38 @@ export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }
       };
 
   const ctx = {
+    fiber,
     profileContext: { home },
     sessions: {},
     systemPrompt: {
       context(spec) {
         promptSpec = spec;
       },
+    },
+    settings: {
+      configure(presentation, owner = fiber) {
+        settingsPolicies.set(owner, { ...presentation });
+        return () => {
+          settingsPolicies.delete(owner);
+        };
+      },
+    },
+    provide(key, value) {
+      services.set(key, value);
+      ctx[key] = value;
+    },
+    set(key, value) {
+      services.set(key, value);
+      ctx[key] = value;
+    },
+    get(key) {
+      return services.get(key) ?? ctx[key];
+    },
+    inject(deps, fn) {
+      if (Array.isArray(deps) && deps.every((dep) => ctx.get(dep) !== undefined)) {
+        fn(ctx);
+      }
+      return { dispose: () => {} };
     },
     on(eventName, fn) {
       if (!listeners.has(eventName)) listeners.set(eventName, []);
@@ -87,11 +145,76 @@ export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }
     },
     llm,
   };
+  fiber.ctx = ctx;
 
-  apply(ctx, config);
+  apply(ctx, effectiveConfig);
+
+  const emitEvent = (eventName, ...args) => {
+    for (const fn of listeners.get(eventName) || []) fn(...args);
+  };
 
   const emit = (session, event) => {
-    for (const fn of listeners.get('session/event') || []) fn(session, event);
+    emitEvent('session/event', session, event);
+  };
+
+  const describeSettings = () => {
+    const policy = settingsPolicies.get(fiber);
+    const value = {
+      enabled: effectiveConfig.enabled.get(),
+      autoExtract: effectiveConfig.autoExtract.get(),
+    };
+    return {
+      writable: true,
+      namespaces: [
+        {
+          ns: PLUGIN_ID,
+          autoGenerate: policy?.auto ?? true,
+          schema: Config.toJSON(),
+          value,
+          base: { enabled: true, autoExtract: true },
+          user: {
+            ...(rawConfig.enabled !== undefined ? { enabled: rawConfig.enabled } : {}),
+            ...(rawConfig.autoExtract !== undefined ? { autoExtract: rawConfig.autoExtract } : {}),
+          },
+          revision,
+          applies: 'live',
+        },
+      ],
+    };
+  };
+
+  const mutateSettings = (ops, expectedRevision) => {
+    if (expectedRevision !== undefined && expectedRevision !== revision) {
+      const err = new Error(`settings namespace "${PLUGIN_ID}" changed (expected ${expectedRevision}, now ${revision})`);
+      err.code = 'SETTINGS_CONFLICT';
+      throw err;
+    }
+    const nextRaw = { ...rawConfig };
+    for (const op of ops) {
+      if (!Array.isArray(op?.path) || op.path.length !== 1) {
+        throw new TypeError('local-memory harness only supports top-level field paths');
+      }
+      const [field] = op.path;
+      if (field !== 'enabled' && field !== 'autoExtract') {
+        throw new Error(`Config field "${field}" is not volatile`);
+      }
+      if (op.op === 'set') nextRaw[field] = op.value;
+      else if (op.op === 'unset') delete nextRaw[field];
+    }
+    const candidate = resolvePluginConfig(nextRaw);
+    const changedPaths = [];
+    for (const field of ['enabled', 'autoExtract']) {
+      if (effectiveConfig[field].get() !== candidate[field].get()) {
+        effectiveConfig[field][VOLATILE_WRITE](candidate[field].get());
+        changedPaths.push([field]);
+      }
+    }
+    rawConfig = nextRaw;
+    revision += 1;
+    if (changedPaths.length) {
+      emitEvent('loader/volatile-update', changedPaths);
+    }
+    return describeSettings();
   };
 
   const getPrompt = (session, agent = makeAgent()) => {
@@ -108,7 +231,11 @@ export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }
 
   return {
     ctx,
+    effectiveConfig,
     llmCalls,
+    settingsPolicies,
+    describeSettings,
+    mutateSettings,
     getPromptSpec: () => promptSpec,
     emit,
     getPrompt,
@@ -188,6 +315,40 @@ export async function runSelfCheck() {
     const files = readdirSync(join(home, 'memories', 'projects'));
     assert.ok(files.every((f) => f.endsWith('.md')));
     checks.push('forget-and-atomic-persistence');
+
+    // 5. Official volatile settings toggles control Host context injection, writes, and auto extraction
+    const initial = h.describeSettings();
+    assert.equal(initial.namespaces[0].autoGenerate, false);
+    assert.deepEqual(initial.namespaces[0].value, { enabled: true, autoExtract: true });
+
+    h.mutateSettings([{ op: 'set', path: ['enabled'], value: false }], 0);
+    assert.equal(h.getPrompt(s2), '');
+    h.emit(s2, userMsg('记住：disabled-write：must not be persisted'));
+    const callsBeforeDisabled = h.llmCalls.length;
+    h.runTurn(s1, {
+      userText: 'should not extract while disabled',
+      assistantBlocks: [[{ type: 'text', text: 'ignored' }]],
+    });
+    await delay(50);
+    assert.equal(h.llmCalls.length, callsBeforeDisabled);
+
+    h.mutateSettings(
+      [
+        { op: 'set', path: ['enabled'], value: true },
+        { op: 'set', path: ['autoExtract'], value: false },
+      ],
+      1,
+    );
+    const reenabledPrompt = h.getPrompt(s2);
+    assert.match(reenabledPrompt, /回答保持简洁中文/);
+    assert.doesNotMatch(reenabledPrompt, /disabled-write/);
+    h.runTurn(s1, {
+      userText: 'should not auto extract when autoExtract is off',
+      assistantBlocks: [[{ type: 'text', text: 'ignored' }]],
+    });
+    await delay(50);
+    assert.equal(h.llmCalls.length, callsBeforeDisabled);
+    checks.push('official-volatile-settings-toggles');
 
     h.dispose();
     return { ok: true, checks };

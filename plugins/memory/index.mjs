@@ -4,6 +4,171 @@ import { dirname, join, resolve } from 'node:path';
 
 export const name = 'local-memory';
 export const inject = ['profileContext', 'systemPrompt', 'llm', 'sessions'];
+export const LOCAL_MEMORY_PACKAGE = 'dsh-plugin-local-memory';
+export const DEFAULT_SETTINGS = Object.freeze({
+  enabled: true,
+  autoExtract: true,
+});
+
+const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
+
+function createVolatileFallback(initialValue) {
+  let current = initialValue;
+  return Object.freeze({
+    get: () => current,
+    [VOLATILE_WRITE]: (nextValue) => {
+      current = nextValue;
+    },
+  });
+}
+
+function createFallbackConfigSchema() {
+  const boolVolatileField = (defaultValue) => ({
+    type: 'boolean',
+    meta: { default: defaultValue, volatile: true },
+    toJSON() {
+      return {
+        uid: 1,
+        refs: {
+          1: { type: 'boolean', meta: { default: defaultValue, volatile: true } },
+        },
+      };
+    },
+  });
+
+  const fieldSchema = (type) => ({
+    type,
+    meta: {},
+    toJSON() {
+      return {
+        uid: 1,
+        refs: {
+          1: { type, meta: {} },
+        },
+      };
+    },
+  });
+
+  const dict = {
+    enabled: boolVolatileField(DEFAULT_SETTINGS.enabled),
+    autoExtract: boolVolatileField(DEFAULT_SETTINGS.autoExtract),
+    debounceMs: fieldSchema('number'),
+    timeoutMs: fieldSchema('number'),
+    maxEntries: fieldSchema('number'),
+    maxPromptChars: fieldSchema('number'),
+    provider: fieldSchema('string'),
+    model: fieldSchema('string'),
+  };
+
+  return {
+    type: 'object',
+    meta: { default: {} },
+    dict,
+    toJSON() {
+      return {
+        uid: 9,
+        refs: {
+          1: { type: 'boolean', meta: { default: DEFAULT_SETTINGS.enabled, volatile: true } },
+          2: { type: 'boolean', meta: { default: DEFAULT_SETTINGS.autoExtract, volatile: true } },
+          3: { type: 'number', meta: {} },
+          4: { type: 'number', meta: {} },
+          5: { type: 'number', meta: {} },
+          6: { type: 'number', meta: {} },
+          7: { type: 'string', meta: {} },
+          8: { type: 'string', meta: {} },
+          9: {
+            type: 'object',
+            meta: { default: {} },
+            dict: {
+              enabled: 1,
+              autoExtract: 2,
+              debounceMs: 3,
+              timeoutMs: 4,
+              maxEntries: 5,
+              maxPromptChars: 6,
+              provider: 7,
+              model: 8,
+            },
+          },
+        },
+      };
+    },
+    '~standard': {
+      version: 1,
+      vendor: 'schemastery',
+      validate(raw) {
+        const input = raw === undefined ? {} : raw;
+        if (!input || typeof input !== 'object' || Array.isArray(input)) {
+          return { issues: [{ message: 'expected object', path: [] }] };
+        }
+        const issues = [];
+        const unwrap = (v) => (v && typeof v === 'object' && typeof v.get === 'function' ? v.get() : v);
+
+        const rawEnabled = unwrap(input.enabled);
+        const enabledVal = rawEnabled === undefined ? DEFAULT_SETTINGS.enabled : rawEnabled;
+        if (typeof enabledVal !== 'boolean') {
+          issues.push({ message: '$.enabled expected boolean', path: ['enabled'] });
+        }
+
+        const rawAutoExtract = unwrap(input.autoExtract);
+        const autoExtractVal = rawAutoExtract === undefined ? DEFAULT_SETTINGS.autoExtract : rawAutoExtract;
+        if (typeof autoExtractVal !== 'boolean') {
+          issues.push({ message: '$.autoExtract expected boolean', path: ['autoExtract'] });
+        }
+
+        const value = {
+          enabled: createVolatileFallback(Boolean(enabledVal)),
+          autoExtract: createVolatileFallback(Boolean(autoExtractVal)),
+        };
+
+        for (const key of ['debounceMs', 'timeoutMs', 'maxEntries', 'maxPromptChars']) {
+          if (input[key] !== undefined) {
+            if (typeof input[key] !== 'number' || !Number.isFinite(input[key])) {
+              issues.push({ message: `$.${key} expected number`, path: [key] });
+            } else {
+              value[key] = input[key];
+            }
+          }
+        }
+        for (const key of ['provider', 'model']) {
+          if (input[key] !== undefined) {
+            if (typeof input[key] !== 'string') {
+              issues.push({ message: `$.${key} expected string`, path: [key] });
+            } else {
+              value[key] = input[key];
+            }
+          }
+        }
+
+        return issues.length ? { issues } : { value };
+      },
+    },
+  };
+}
+
+let schemastery = null;
+try {
+  const mod = await import('@deepseek-ai/schemastery');
+  const candidate = mod?.default;
+  if (typeof candidate?.boolean?.()?.volatile === 'function') {
+    schemastery = candidate;
+  }
+} catch {
+  // Zero-dependency fallback when imported outside a DSH 0.3.0-rc.4 runtime.
+}
+
+export const Config = schemastery
+  ? schemastery.object({
+      enabled: schemastery.boolean().default(DEFAULT_SETTINGS.enabled).volatile(),
+      autoExtract: schemastery.boolean().default(DEFAULT_SETTINGS.autoExtract).volatile(),
+      debounceMs: schemastery.number(),
+      timeoutMs: schemastery.number(),
+      maxEntries: schemastery.number(),
+      maxPromptChars: schemastery.number(),
+      provider: schemastery.string(),
+      model: schemastery.string(),
+    })
+  : createFallbackConfigSchema();
 
 const DEFAULT_MAX_ENTRIES = 50;
 const MAX_TOPIC = 64;
@@ -69,6 +234,14 @@ export const isSkippedSession = (session) => {
   const kind = typeof o === 'string' ? o : o?.kind;
   return !session?.id || kind === 'side' || kind === 'subagent';
 };
+
+function readVolatileBool(field, fallback) {
+  if (field && typeof field === 'object' && typeof field.get === 'function') {
+    const val = field.get();
+    return typeof val === 'boolean' ? val : fallback;
+  }
+  return typeof field === 'boolean' ? field : fallback;
+}
 
 function readStore(filePath) {
   const store = { entries: [], forgotten: [] };
@@ -306,8 +479,9 @@ export function createMemoryManager({
 }
 
 function extractRoute(event) {
-  const provider = event?.data?.provider ?? event?.data?.route?.provider;
-  const model = event?.data?.model ?? event?.data?.route?.model;
+  const headerConfig = event?.data?.header?.config;
+  const provider = headerConfig?.provider ?? event?.data?.provider ?? event?.data?.route?.provider;
+  const model = headerConfig?.model ?? event?.data?.model ?? event?.data?.route?.model;
   if (typeof provider === 'string' && provider && typeof model === 'string' && model) {
     return { provider, model };
   }
@@ -322,6 +496,9 @@ export function apply(ctx, config = {}) {
       ? { provider: config.provider, model: config.model }
       : null;
 
+  const isEnabled = () => readVolatileBool(config.enabled, DEFAULT_SETTINGS.enabled);
+  const isAutoExtract = () => readVolatileBool(config.autoExtract, DEFAULT_SETTINGS.autoExtract);
+
   const manager = createMemoryManager({
     home: ctx.profileContext.home,
     maxEntries: config.maxEntries,
@@ -331,6 +508,35 @@ export function apply(ctx, config = {}) {
   const states = new Map();
   const models = new Map();
   let disposed = false;
+
+  const cancelPending = (st) => {
+    if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+    if (st.abort) { st.abort.abort(); st.abort = null; }
+  };
+
+  const cancelAllPending = () => {
+    for (const st of states.values()) {
+      cancelPending(st);
+      st.pending.length = 0;
+      st.curUser = '';
+      st.curAssistant = '';
+      st.skipTurn = true;
+    }
+  };
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['settings'], (child) => {
+      if (typeof child?.settings?.configure === 'function') {
+        child.effect(() => child.settings.configure({ auto: false }, ctx.fiber));
+      }
+    });
+  }
+
+  ctx.on('loader/volatile-update', () => {
+    if (!isEnabled() || !isAutoExtract()) {
+      cancelAllPending();
+    }
+  });
 
   const getState = (session) => {
     let st = states.get(session.id);
@@ -343,13 +549,8 @@ export function apply(ctx, config = {}) {
     return st;
   };
 
-  const cancelPending = (st) => {
-    if (st.timer) { clearTimeout(st.timer); st.timer = null; }
-    if (st.abort) { st.abort.abort(); st.abort = null; }
-  };
-
   const schedule = (sessionId, st) => {
-    if (disposed || !st.pending.length || !st.cwd) return;
+    if (disposed || !isEnabled() || !isAutoExtract() || !st.pending.length || !st.cwd) return;
     if (st.timer) clearTimeout(st.timer);
     st.timer = setTimeout(() => {
       st.timer = null;
@@ -393,7 +594,7 @@ export function apply(ctx, config = {}) {
   }
 
   async function runExtraction(sessionId, st) {
-    if (disposed || st.running || !st.pending.length || !st.cwd) return;
+    if (disposed || st.running || !isEnabled() || !isAutoExtract() || !st.pending.length || !st.cwd) return;
     const model = configuredRoute || models.get(sessionId);
     if (!model?.provider || !model?.model) return;
     const batch = st.pending.splice(0);
@@ -416,15 +617,19 @@ export function apply(ctx, config = {}) {
         sessionId,
         ac.signal,
       );
-      if (!stream || ac.signal.aborted || disposed) return;
+      if (!stream || ac.signal.aborted || disposed || !isEnabled() || !isAutoExtract()) return;
       let out = '';
+      let blockEndText = '';
       for await (const c of stream) {
-        if (ac.signal.aborted || disposed) return;
+        if (ac.signal.aborted || disposed || !isEnabled() || !isAutoExtract()) return;
         if (c?.type === 'finish' && (c.reason?.kind === 'error' || c.reason?.kind === 'aborted')) return;
         if (c?.type === 'text-delta' && typeof c.text === 'string') out += c.text;
+        else if (c?.type === 'block-end' && c.block?.type === 'text' && typeof c.block.text === 'string') {
+          blockEndText += c.block.text;
+        }
       }
-      if (ac.signal.aborted || disposed) return;
-      const parsed = parseExtraction(out);
+      if (ac.signal.aborted || disposed || !isEnabled() || !isAutoExtract()) return;
+      const parsed = parseExtraction(out || blockEndText);
       if (parsed.length) manager.upsertAutoProject(st.cwd, parsed, sessionId);
     } catch {
       // Safe failure: never block or crash main task
@@ -432,7 +637,7 @@ export function apply(ctx, config = {}) {
       clearTimeout(timeoutHandle);
       st.running = false;
       if (st.abort === ac) st.abort = null;
-      if (!disposed && st.pending.length) schedule(sessionId, st);
+      if (!disposed && isEnabled() && isAutoExtract() && st.pending.length) schedule(sessionId, st);
     }
   }
 
@@ -445,6 +650,7 @@ export function apply(ctx, config = {}) {
         if (isSkippedSession(session)) return '';
         const cur = agent?.model?.current?.();
         if (session?.id && cur?.provider && cur?.model) models.set(session.id, { provider: cur.provider, model: cur.model });
+        if (!isEnabled()) return '';
         return manager.formatPrompt(session?.header?.cwd);
       } catch {
         return '';
@@ -455,11 +661,12 @@ export function apply(ctx, config = {}) {
   ctx.on('session/event', (session, event) => {
     try {
       if (disposed || !event || event.replayed || event.data?.replayed || session?.replaying || isSkippedSession(session)) return;
-      if (event.type === 'request/header') {
+      if (event.type === 'request/header' || event.type === 'request/context') {
         const route = extractRoute(event);
         if (route) models.set(session.id, route);
         return;
       }
+      if (!isEnabled()) return;
       const st = getState(session);
       if (event.type === 'user/message') {
         if (event.data?.source?.kind !== 'user') return;
@@ -484,17 +691,21 @@ export function apply(ctx, config = {}) {
           st.skipTurn = true; st.curUser = ''; st.curAssistant = '';
           return;
         }
+        if (!isAutoExtract()) {
+          st.skipTurn = true; st.curUser = ''; st.curAssistant = '';
+          return;
+        }
         st.skipTurn = false;
         st.curUser = text.slice(0, MAX_TURN_TEXT);
         st.curAssistant = '';
       } else if (event.type === 'assistant/message') {
-        if (st.skipTurn || !st.curUser) return;
+        if (!isAutoExtract() || st.skipTurn || !st.curUser || event.data?.interrupted) return;
         const text = extractText(event.data?.message?.content);
         if (text) st.curAssistant = text.slice(0, MAX_TURN_TEXT);
       } else if (event.type === 'turn/end') {
         const { curUser, curAssistant, skipTurn } = st;
         st.curUser = ''; st.curAssistant = ''; st.skipTurn = false;
-        if (event.data?.reason?.kind !== 'completed' || skipTurn || !curUser || !curAssistant || !st.cwd) return;
+        if (!isAutoExtract() || event.data?.reason?.kind !== 'completed' || skipTurn || !curUser || !curAssistant || !st.cwd) return;
         st.pending.push({ user: curUser, assistant: curAssistant });
         if (st.pending.length > 6) st.pending.splice(0, st.pending.length - 6);
         schedule(session.id, st);
