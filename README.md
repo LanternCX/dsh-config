@@ -10,6 +10,7 @@
 - **语音输入** · 把语音转成可编辑的文字，支持本地识别。
 - **默认完全权限** · 新会话可访问工作区外的文件、执行命令，无需逐次审批。
 - **跨会话记忆** · 零依赖本地 Markdown 记忆插件（`plugins/memory/index.mjs`），支持 `全局记住：` / `记住：` / `忘记：`、普通主会话完成轮次后的后台自动项目提取、旁聊与子代理隔离、敏感凭据过滤、原子持久化及有界提示词注入。
+- **消息编辑 / 回退** · 零依赖 Host 命令与事件核心插件（`plugins/message-edit-rewind/index.mjs`），支持 `/rewind`、`/rewind list`、`/edit`，通过创建截断后的 fork 会话实现安全回退与重发（详见 [plugins/message-edit-rewind/README.md](plugins/message-edit-rewind/README.md) 中的公开 API 限制说明）。
 
 ## 快速开始
 

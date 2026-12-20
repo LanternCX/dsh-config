@@ -5,3 +5,5 @@
 - insert:
     - id: local-memory
       name: ./plugins/memory/index.mjs
+    - id: message-edit-rewind
+      name: ./plugins/message-edit-rewind/index.mjs
