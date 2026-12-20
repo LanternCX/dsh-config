@@ -291,6 +291,17 @@ test('Session and turn filtering skips non-root/failed/replayed and retains back
   h.bindings.get('root').eventSource.update((d) => { d.entries.push({ type: 'event', event: { type: 'turn/end', seq: 2, data: { reason: { kind: 'completed' } } } }); });
   assert.equal(ctrl.noticeState.getSnapshot().text, 'Task completed: Root');
   assert.equal(h.retained.get('root').released, true);
+  // Brand-new session starting blank:true -> blank:false while running still retains and notifies on completion
+  h.listStore.update((d) => { d.ids.push('new1'); d.byId.new1 = { title: 'New Chat', blank: true }; });
+  h.makeBinding('new1', []);
+  h.statusStore.setStatus('new1', { running: true });
+  h.listStore.update((d) => { d.byId.new1.blank = false; });
+  h.statusStore.setStatus('new1', { running: true });
+  assert.equal(h.retained.has('new1'), true);
+  h.bindings.get('new1').eventSource.update((d) => { d.entries.push({ type: 'event', event: { type: 'turn/end', seq: 26, data: { turn: 1, reason: { kind: 'completed' } } } }); });
+  h.statusStore.setStatus('new1', { running: false });
+  assert.equal(ctrl.noticeState.getSnapshot().text, 'Task completed: New Chat');
+  assert.equal(h.retained.get('new1').released, true);
   stop();
 });
 

@@ -358,6 +358,8 @@ window.__ModuleLoader__.load({
               this.cancelPending(id);
               this.seedSession(id, this.getBinding(id));
               if (this.getPolicy() !== 'never' && isOrdinaryRootClientSession(id, this.ctx.sessions)) this.retainSession(id);
+            } else if (running && !this.retained.has(id) && this.getPolicy() !== 'never' && isOrdinaryRootClientSession(id, this.ctx.sessions)) {
+              this.retainSession(id);
             } else if (!running && was) {
               this.onRunningEnded(id, st);
             }
