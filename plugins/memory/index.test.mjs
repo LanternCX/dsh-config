@@ -841,6 +841,17 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
     assert.ok(loadedBundle, 'client.js must call window.__ModuleLoader__.load');
     assert.equal(loadedBundle.id, LOCAL_MEMORY_PACKAGE);
     assert.equal(typeof loadedBundle.factory, 'function');
+    assert.equal(typeof loadedBundle.meta, 'function');
+    const stylesheets = loadedBundle.meta().stylesheets;
+    assert.ok(stylesheets && Object.keys(stylesheets).length > 0, 'client.js must provide meta.stylesheets');
+    const cssText = Object.values(stylesheets)
+      .map((entry) => entry.text())
+      .join('\n');
+    assert.match(cssText, /\.dsh-local-memory-section/);
+    assert.match(cssText, /max-width:\s*720px/);
+    assert.match(cssText, /var\(--dsw-alias-settings-card-stroke\)/);
+    assert.match(cssText, /var\(--dsw-alias-settings-card-fill\)/);
+    assert.doesNotMatch(cssText, /#[0-9a-fA-F]{3,8}/, 'CSS must rely on theme tokens rather than hardcoded hex colors');
 
     const fakeReact = {
       createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
@@ -853,9 +864,21 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
     function MockSwitch(props) {
       return { type: 'MockSwitch', props };
     }
+    function MockSparkleRegular(props) {
+      return { type: 'MockSparkleRegular', props };
+    }
+    function MockSparkleMedium(props) {
+      return { type: 'MockSparkleMedium', props };
+    }
     const clientModule = loadedBundle.factory((id) => {
       if (id === 'react') return fakeReact;
-      if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { Switch: MockSwitch };
+      if (id === '@deepseek-ai/dsh-client-ui-primitives/client') {
+        return {
+          Switch: MockSwitch,
+          IconSparkleRegular: MockSparkleRegular,
+          IconSparkleMedium: MockSparkleMedium,
+        };
+      }
       throw new Error(`Unexpected require: ${id}`);
     });
 
@@ -868,8 +891,8 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
     const mirrorListeners = new Set();
     const formListeners = new Set();
     let registeredLocale = null;
-    let registeredSlot = null;
-    let slotDisposedCount = 0;
+    const registeredSlots = new Map();
+    const slotDisposedCounts = new Map();
     const effectCleanups = [];
 
     const readFormSnapshot = () => {
@@ -960,14 +983,14 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
       },
       slots: {
         inject(slotName, fn) {
-          assert.equal(slotName, 'settings.section');
+          assert.ok(slotName === 'settings.section' || slotName === 'settings.section.icon');
           return fn();
         },
         register(spec, component) {
-          registeredSlot = { spec, component };
+          registeredSlots.set(spec.name, { spec, component });
           return () => {
-            slotDisposedCount += 1;
-            registeredSlot = null;
+            slotDisposedCounts.set(spec.name, (slotDisposedCounts.get(spec.name) || 0) + 1);
+            registeredSlots.delete(spec.name);
           };
         },
       },
@@ -980,19 +1003,34 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
 
     clientModule.apply(clientCtx);
 
-    // Before Host serves 'local-memory', settings.section must NOT be registered
-    assert.equal(registeredSlot, null);
+    // Before Host serves 'local-memory', settings.section and settings.section.icon must NOT be registered
+    assert.equal(registeredSlots.size, 0);
     assert.equal(registeredLocale.ns, 'localMemory');
     assert.ok(registeredLocale.dicts.zh && registeredLocale.dicts.en);
+    assert.doesNotMatch(registeredLocale.dicts.zh.description, /Markdown/i);
+    assert.doesNotMatch(registeredLocale.dicts.en.description, /Markdown/i);
+    for (const [k, v] of Object.entries(registeredLocale.dicts.en)) {
+      assert.doesNotMatch(v, /[\u4e00-\u9fff]/, `English locale key "${k}" must not contain Chinese characters`);
+    }
 
-    // Once Host serves 'local-memory', settings.section registers automatically
+    // Once Host serves 'local-memory', both settings.section and settings.section.icon register automatically
     servedNamespaces = new Set(['local-memory']);
     notifyAll();
+    const registeredSlot = registeredSlots.get('settings.section');
+    const registeredIconSlot = registeredSlots.get('settings.section.icon');
     assert.ok(registeredSlot, 'settings.section must register once Host serves local-memory');
+    assert.ok(registeredIconSlot, 'settings.section.icon must register once Host serves local-memory');
     assert.equal(registeredSlot.spec.name, 'settings.section');
     assert.equal(registeredSlot.spec.id, 'local-memory');
     assert.equal(registeredSlot.spec.label(), '记忆');
     assert.equal(typeof registeredSlot.component, 'function');
+    assert.equal(registeredIconSlot.spec.id, registeredSlot.spec.id);
+    const inactiveIcon = registeredIconSlot.component({ size: 16, active: false });
+    const activeIcon = registeredIconSlot.component({ size: 20, active: true });
+    assert.equal(inactiveIcon.type, MockSparkleRegular);
+    assert.equal(inactiveIcon.props.size, 16);
+    assert.equal(activeIcon.type, MockSparkleMedium);
+    assert.equal(activeIcon.props.size, 20);
 
     // End-to-end: UI slot actions toggle real Host memory injection & auto extraction via configForms
     const s = makeSession('sess-e2e', '/tmp/repo-e2e');
@@ -1007,6 +1045,21 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
     assert.equal(host.getPrompt(s), '');
     assert.deepEqual(sharedForm.getSnapshot().value, { enabled: false, autoExtract: true });
 
+    // When master switch is off, autoExtract switch is disabled, keeps its checked value, and links hint via aria-describedby
+    const renderedDisabled = registeredSlot.component({
+      useMemoryForm: (sel) => sel(sharedForm.getSnapshot()),
+      setField: slotInjected.setField,
+      t: clientCtx.locale.bind('localMemory'),
+    });
+    const disabledCard = renderedDisabled.props.children.find(
+      (child) => child && child.props?.className === 'dsh-local-memory-card',
+    );
+    const disabledAutoRow = disabledCard.props.children[1].type(disabledCard.props.children[1].props);
+    const disabledAutoSwitch = disabledAutoRow.props.children[1];
+    assert.equal(disabledAutoSwitch.props.checked, true);
+    assert.equal(disabledAutoSwitch.props.disabled, true);
+    assert.match(disabledAutoSwitch.props.describedBy, /autoExtract-desc .*autoExtract-hint/);
+
     assert.equal(await slotInjected.setField('enabled', true), true);
     assert.equal(await slotInjected.setField('autoExtract', false), true);
     assert.match(host.getPrompt(s), /Web 开关控制 Host/);
@@ -1017,17 +1070,25 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
     await delay(50);
     assert.equal(host.llmCalls.length, 0);
 
-    // Component renders both official Switch controls cleanly using bound useMemoryForm selector hook
+    // Component renders both official Switch controls cleanly using namespaced CSS (no inline style)
     const rendered = registeredSlot.component({
       useMemoryForm: (sel) => sel(sharedForm.getSnapshot()),
       setField: slotInjected.setField,
       t: clientCtx.locale.bind('localMemory'),
     });
     assert.equal(rendered.type, 'section');
-    const card = rendered.props.children[1];
+    assert.equal(rendered.props.className, 'dsh-local-memory-section');
+    assert.equal(rendered.props.style, undefined);
+    const card = rendered.props.children.find(
+      (child) => child && child.props?.className === 'dsh-local-memory-card',
+    );
+    assert.ok(card);
+    assert.equal(card.props.style, undefined);
     assert.equal(card.props.children.length, 2);
     const enabledRow = card.props.children[0].type(card.props.children[0].props);
     const autoRow = card.props.children[1].type(card.props.children[1].props);
+    assert.equal(enabledRow.props.style, undefined);
+    assert.equal(autoRow.props.style, undefined);
     const enabledSwitch = enabledRow.props.children[1];
     const autoSwitch = autoRow.props.children[1];
     assert.equal(enabledSwitch.type, MockSwitch);
@@ -1039,11 +1100,12 @@ test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primi
     assert.equal(typeof enabledSwitch.props.onChange, 'function');
     assert.equal(typeof autoSwitch.props.onChange, 'function');
 
-    // When Host stops serving 'local-memory', whileServed withdraws settings.section
+    // When Host stops serving 'local-memory', whileServed withdraws both settings.section and settings.section.icon
     servedNamespaces = new Set();
     notifyAll();
-    assert.equal(registeredSlot, null);
-    assert.equal(slotDisposedCount, 1);
+    assert.equal(registeredSlots.size, 0);
+    assert.equal(slotDisposedCounts.get('settings.section'), 1);
+    assert.equal(slotDisposedCounts.get('settings.section.icon'), 1);
 
     for (const cleanup of effectCleanups.splice(0)) cleanup();
     host.dispose();
