@@ -12,6 +12,34 @@ window.__ModuleLoader__.load({
   display: none;
 }
 
+.dsh-mer-action {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(28px + var(--dsh-content-font-delta, 0px));
+  height: calc(28px + var(--dsh-content-font-delta, 0px));
+  padding: 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.dsh-mer-action svg {
+  flex: none;
+  width: calc(15px + var(--dsh-content-font-delta, 0px));
+  height: calc(15px + var(--dsh-content-font-delta, 0px));
+}
+
+@media (hover: hover) {
+  .dsh-mer-action:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
 [data-message-bubble][data-dsh-mer-bubble]:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
@@ -173,6 +201,7 @@ window.__ModuleLoader__.load({
       Button,
       Switch,
       StateDot,
+      Tooltip,
       IconEditOutlineRegular,
       IconBranchOutlineRegular,
       observeComposition,
@@ -210,8 +239,8 @@ window.__ModuleLoader__.load({
         'editor.regionLabel': 'Edit user message',
         'editor.textareaLabel': 'Edit message content',
         'editor.hint': 'Enter to send · Shift+Enter for new line · Esc to cancel',
-        'settings.title': 'Edit or fork messages from menu',
-        'settings.description': 'Right-click a sent message to edit and resend in place, or fork a new chat from that point',
+        'settings.title': 'Message editing and forking',
+        'settings.description': 'Hover a sent message to edit it, or right-click to edit or fork a new chat from that point',
         'error.disabled': 'Message editing and forking is turned off in Settings',
         'error.emptyDraft': 'Message cannot be empty',
         'error.targetNotFound': 'Could not find the selected user message',
@@ -234,8 +263,8 @@ window.__ModuleLoader__.load({
         'editor.regionLabel': '编辑用户消息',
         'editor.textareaLabel': '编辑消息内容',
         'editor.hint': 'Enter 发送 · Shift+Enter 换行 · Esc 取消',
-        'settings.title': '右键编辑或分叉消息',
-        'settings.description': '右键点击已发送的消息，可在原位修改后重新发送，或从该处分叉新对话',
+        'settings.title': '消息编辑与分叉',
+        'settings.description': '悬停已发送的消息可直接编辑，右键可编辑或从该处分叉新对话',
         'error.disabled': '消息编辑与分叉已在设置中关闭',
         'error.emptyDraft': '消息内容不能为空',
         'error.targetNotFound': '无法定位该条用户消息',
@@ -1077,6 +1106,49 @@ window.__ModuleLoader__.load({
       return Boolean(event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229);
     }
 
+    function UserMessageEditAction(props) {
+      const {
+        messageId,
+        sessionId,
+        useChat,
+        preference,
+        fallbackT,
+        openEdit,
+        t,
+      } = props;
+      const formState = useStore(preference.subscribeForm, preference.getFormSnapshot);
+      const chatSnapshot = typeof useChat === 'function' ? useChat((s) => s) : null;
+
+      if (!isEnabledFromForm(formState) || !sessionId || messageId === undefined || messageId === null) {
+        return null;
+      }
+      const targetNode = findUserNodeBySource(chatSnapshot, undefined, messageId);
+      if (!targetNode) return null;
+
+      const translate = typeof t === 'function' ? t : fallbackT;
+      const title = typeof translate === 'function' ? translate('menu.edit') : 'Edit message';
+      const button = h(
+        'button',
+        {
+          type: 'button',
+          className: 'dsh-mer-action',
+          'data-dsh-mer-edit-action': '',
+          'aria-label': title,
+          onClick: (event) => {
+            event.stopPropagation();
+            if (typeof openEdit === 'function') {
+              openEdit(sessionId, messageId, chatSnapshot);
+            }
+          },
+        },
+        h(IconEditOutlineRegular),
+      );
+
+      return typeof Tooltip === 'function'
+        ? h(Tooltip, { label: title, side: 'bottom' }, button)
+        : button;
+    }
+
     function MessageEditSeat(props) {
       const {
         source,
@@ -1372,6 +1444,27 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const openEditForMessage = (sessionId, messageId, snapshot = null) => {
+        const check = controller.validateSessionAction(sessionId);
+        if (!check.ok) {
+          notifyError(check.code);
+          return false;
+        }
+        const resolved = controller.resolveTarget(sessionId, snapshot, { messageId });
+        if (!resolved) {
+          notifyError('target-not-found');
+          return false;
+        }
+        controller.openDraft(sessionId, {
+          messageId: resolved.messageId,
+          turnIndex: resolved.turnIndex,
+          seq: resolved.seq,
+          atSeq: resolved.atSeq,
+          originalText: resolved.text,
+        });
+        return true;
+      };
+
       if (ctx.slots && typeof ctx.slots.inject === 'function' && typeof ctx.slots.register === 'function') {
         ctx.effect(() => ctx.slots.inject('contextMenu.icon', function* () {
           if (IconEditOutlineRegular) {
@@ -1381,6 +1474,23 @@ window.__ModuleLoader__.load({
             yield ctx.slots.register({ name: 'contextMenu.icon', key: ICON_FORK_KEY }, IconBranchOutlineRegular);
           }
         }), 'message-edit-rewind: context menu icons');
+
+        ctx.effect(() => ctx.slots.inject('conversation.chat.user-actions', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.chat.user-actions',
+              id: 'message-edit-rewind',
+              order: 10,
+              locale: NS,
+              inject: () => ({
+                preference,
+                openEdit: openEditForMessage,
+                fallbackT: t,
+              }),
+            },
+            UserMessageEditAction,
+          ),
+        ), 'message-edit-rewind: hover edit action');
 
         ctx.effect(() => ctx.slots.inject('conversation.chat.user.before', () =>
           ctx.slots.register(
@@ -1440,23 +1550,7 @@ window.__ModuleLoader__.load({
                 icon: { key: ICON_EDIT_KEY },
                 failureLabel: t('error.submitFailed'),
                 run: () => {
-                  const check = controller.validateSessionAction(sessionId);
-                  if (!check.ok) {
-                    notifyError(check.code);
-                    return;
-                  }
-                  const fresh = controller.resolveTarget(sessionId, null, { messageId });
-                  if (!fresh) {
-                    notifyError('target-not-found');
-                    return;
-                  }
-                  controller.openDraft(sessionId, {
-                    messageId: fresh.messageId,
-                    turnIndex: fresh.turnIndex,
-                    seq: fresh.seq,
-                    atSeq: fresh.atSeq,
-                    originalText: fresh.text,
-                  });
+                  openEditForMessage(sessionId, messageId);
                 },
               },
               {

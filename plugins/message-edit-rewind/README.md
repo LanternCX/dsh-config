@@ -4,7 +4,8 @@ DSH Web Host + Client plugin bundle (`plugins/message-edit-rewind`) for editing 
 
 ## Web Client Features (`./client`)
 
-- **Native message menu**: Registers a `contextMenus` provider for durable user messages. Right-click or ContextMenu / Shift+F10 opens the native DSH menu with localized **Edit message** and **Fork from here** actions and official icons. No extra buttons are added to the message row.
+- **Hover edit action**: Registers in `conversation.chat.user-actions`, adding a native-sized pencil `Tooltip` button beside the existing Copy action. The action row keeps DSH's own hover reveal and keyboard focus behavior.
+- **Native message menu**: Registers a `contextMenus` provider for durable user messages. Right-click or ContextMenu / Shift+F10 opens the native DSH menu with localized **Edit message** and **Fork from here** actions and official icons.
 - **Inline editor**: Registers in `conversation.chat.user.before` so editing replaces the target bubble in place and restores it on cancel. Enter sends, Shift+Enter inserts a newline, Escape cancels, and IME composition is respected. Sending keeps the draft and shows a localized error if the operation fails.
 - **Session behavior**: Edit forks before the target turn, sends the edited text, and opens the child session. Fork creates and opens the child without sending a prompt. The first-message boundary creates a fresh session in the same workspace.
 - **Settings Toggle**: Uses `ctx.configForms.get('message-edit-rewind')` with `ctx.configForms.whileServed(['message-edit-rewind'], ...)` to register a native `Switch` row in `settings.general.group.interaction.item`, saving changes via `form.set('enabled', next)`.

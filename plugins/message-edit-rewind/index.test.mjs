@@ -68,6 +68,10 @@ function FakeStateDot(props) {
   return { type: 'StateDot', props };
 }
 
+function FakeTooltip(props) {
+  return { type: 'Tooltip', props };
+}
+
 function FakeEditIcon(props) {
   return { type: 'IconEditOutlineRegular', props };
 }
@@ -104,6 +108,7 @@ function loadClientModule() {
         Button: FakeButton,
         Switch: FakeSwitch,
         StateDot: FakeStateDot,
+        Tooltip: FakeTooltip,
         IconEditOutlineRegular: FakeEditIcon,
         IconBranchOutlineRegular: FakeBranchIcon,
         observeComposition: () => ({ guards: () => false, dispose: () => {} }),
@@ -197,7 +202,7 @@ test('package.json, cordis.patch.yml, and client.js satisfy real DSH bundle disc
   assert.ok(mod.inject.includes('configForms'));
   assert.ok(mod.inject.includes('contextMenus'));
   assert.equal(mod.inject.includes('commandUi'), false);
-  assert.equal(code.includes('conversation.chat.user-actions'), false);
+  assert.equal(code.includes('conversation.chat.user-actions'), true);
   assert.equal(code.includes('conversation.input.dock'), false);
   assert.equal(code.includes('localStorage'), false);
   assert.equal(code.includes('settingsScope'), false);
@@ -513,6 +518,7 @@ test('web client.js registers native contextMenus + icons, inline conversation.c
     [
       'contextMenu.icon',
       'contextMenu.icon',
+      'conversation.chat.user-actions',
       'conversation.chat.user.before',
       'settings.general.group.interaction.item',
     ],
@@ -530,6 +536,7 @@ test('web client.js registers native contextMenus + icons, inline conversation.c
   );
 
   const editorSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user.before');
+  const actionSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user-actions');
   const settingsSlot = registeredSlots.find((s) => s.opts.name === 'settings.general.group.interaction.item');
   assert.equal(editorSlot.opts.priority, 1000);
   assert.equal(editorSlot.opts.select({ kind: 'user', source: { kind: 'user' } }), true);
@@ -567,6 +574,28 @@ test('web client.js registers native contextMenus + icons, inline conversation.c
   const useChat = (selector) => selector(snapshot);
   controller.rememberSnapshot('s1', snapshot);
 
+  // The hover edit action sits in the native user action row with a Tooltip and pencil icon.
+  const actionInjected = actionSlot.opts.inject();
+  const actionTree = actionSlot.Component({
+    ...actionInjected,
+    sessionId: 's1',
+    messageId: 'm2',
+    useChat,
+    t: fallbackT,
+  });
+  assert.equal(actionTree.type, FakeTooltip);
+  assert.equal(actionTree.props.label, '编辑消息');
+  assert.equal(actionTree.props.side, 'bottom');
+  const actionButton = actionTree.children[0];
+  assert.equal(actionButton.type, 'button');
+  assert.equal(actionButton.props.className, 'dsh-mer-action');
+  assert.equal(actionButton.props['data-dsh-mer-edit-action'], '');
+  assert.equal(actionButton.props['aria-label'], '编辑消息');
+  assert.equal(actionButton.children[0].type, FakeEditIcon);
+  actionButton.props.onClick({ stopPropagation() {} });
+  assert.equal(controller.getDraft('s1').messageId, 'm2');
+  controller.cancelDraft('s1');
+
   // Idle state renders anchor span, not editor
   const idleSeat = editorSlot.Component({
     ...injected,
@@ -593,6 +622,14 @@ test('web client.js registers native contextMenus + icons, inline conversation.c
   const enActions = registeredMenus[0].resolve({ sessionId: 's1', messageId: 'm2' });
   assert.equal(enActions[0].label, 'Edit message');
   assert.equal(enActions[1].label, 'Fork from here');
+  const actionTreeEn = actionSlot.Component({
+    ...actionInjected,
+    sessionId: 's1',
+    messageId: 'm2',
+    useChat,
+    t: fallbackT,
+  });
+  assert.equal(actionTreeEn.props.label, 'Edit message');
   activeLocale = 'zh';
 
   // 1) Selecting Edit opens inline editor for m2 only
@@ -699,6 +736,10 @@ test('web client.js registers native contextMenus + icons, inline conversation.c
   assert.deepEqual(registeredMenus[0].resolve({ sessionId: 's1', messageId: 'm2' }), []);
   assert.equal(
     editorSlot.Component({ ...injected, sessionId: 's1', source: src2, useChat, t: fallbackT }),
+    null,
+  );
+  assert.equal(
+    actionSlot.Component({ ...actionInjected, sessionId: 's1', messageId: 'm2', useChat, t: fallbackT }),
     null,
   );
 
