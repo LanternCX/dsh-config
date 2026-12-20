@@ -1,8 +1,6 @@
 # local-memory 安装与技术文档
 
-> **Agent 文档，普通用户无需阅读**：本文件供 DSH Agent 或开发者在安装、配置、排查与验证 `dsh-plugin-local-memory` 时使用。面向最终用户的功能说明请见 [README.md](./README.md)。
-
-带 Web 设置页的本地 Markdown 跨会话记忆组合包（`dsh-plugin-local-memory`），在 DSH Web 普通主会话之间保留用户的长期偏好与当前项目约定，并在「设置 → 记忆」提供实时开关。
+带 Web 设置页的本地 Markdown 跨会话记忆组合包（`dsh-plugin-local-memory`），在 DSH Web 普通主会话之间保留用户的长期偏好与当前项目约定，并在「设置 → 记忆」提供实时开关。功能说明见 [README.md](./README.md)。
 
 ## 安装与启用方式
 
