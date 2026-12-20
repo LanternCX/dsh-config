@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   name,
@@ -276,4 +279,48 @@ test('supports enabled: false and stops notifying after dispose', () => {
   h.dispose();
   h.runCompletedTurn(root, { turnId: 't-after' });
   assert.equal(h.notifications.length, 1);
+});
+
+test('registered in DSH Web profile patches and loads cleanly with default config', async () => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  const webProfileDir = resolve(repoRoot, 'profiles/web');
+
+  const pkg = JSON.parse(readFileSync(resolve(webProfileDir, 'package.json'), 'utf8'));
+  assert.ok(Array.isArray(pkg.dsh?.profile?.bundles));
+  assert.ok(pkg.dsh.profile.bundles.includes('@deepseek-ai/dsh-base'));
+  assert.ok(pkg.dsh.profile.bundles.includes('@deepseek-ai/dsh-web-app'));
+
+  const cordisPatch = readFileSync(resolve(webProfileDir, 'cordis.patch.yml'), 'utf8');
+  assert.match(
+    cordisPatch,
+    /- id:\s*task-completion-notify\s*\n\s*name:\s*\.\/plugins\/task-completion-notify\/index\.mjs\b/,
+  );
+
+  const standalonePatch = readFileSync(
+    resolve(webProfileDir, 'task-completion-notify.patch.yml'),
+    'utf8',
+  );
+  const match = standalonePatch.match(
+    /- id:\s*task-completion-notify\s*\n\s*name:\s*(\S+)/,
+  );
+  assert.ok(match, 'standalone patch should register task-completion-notify');
+
+  const resolvedPluginPath = resolve(webProfileDir, match[1]);
+  const loaded = await import(pathToFileURL(resolvedPluginPath).href);
+  assert.equal(loaded.name, 'task-completion-notify');
+  assert.deepEqual(loaded.inject, ['sessions']);
+  assert.equal(typeof loaded.apply, 'function');
+
+  // Cordis may invoke apply with undefined or null config when omitted in cordis.patch.yml
+  const listeners = [];
+  const ctx = {
+    sessions: {},
+    on(eventName, fn) {
+      if (eventName === 'session/event') listeners.push(fn);
+    },
+    effect() {},
+  };
+  assert.doesNotThrow(() => loaded.apply(ctx));
+  assert.doesNotThrow(() => loaded.apply(ctx, null));
+  assert.equal(listeners.length, 2);
 });

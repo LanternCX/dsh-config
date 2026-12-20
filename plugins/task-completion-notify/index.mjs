@@ -130,7 +130,8 @@ function rememberKey(map, key, value, limit = MAX_DEDUPE_ENTRIES) {
   }
 }
 
-export function apply(ctx, config = {}) {
+export function apply(ctx, rawConfig = {}) {
+  const config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {};
   if (config.enabled === false) return;
 
   const dedupeWindowMs =
