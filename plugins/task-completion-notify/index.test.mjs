@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
@@ -13,10 +14,26 @@ import {
   DEFAULT_SETTINGS,
   NOTIFICATION_POLICIES,
   SETTINGS_NAMESPACE,
+  API_CAPABILITIES_PATH,
+  API_SEND_PATH,
   normalizePolicy,
   createConfigSchema,
+  createHostDispatcher,
+  createRouteHandlers,
   apply,
 } from './index.mjs';
+import {
+  buildOsascriptArgs,
+  buildTerminalNotifierArgs,
+  probeMacOsProviders,
+  sendMacOsNotification,
+} from './native/adapters/macos.mjs';
+import {
+  buildWindowsPowerShellInvocation,
+  probeWindowsProviders,
+  sendWindowsNotification,
+} from './native/adapters/windows.mjs';
+import { probeHostCapabilities, resolveDshIconPath, toPublicCapabilities } from './native/capabilities.mjs';
 
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(PLUGIN_DIR, '../..');
@@ -125,6 +142,12 @@ function loadClientBundle({
   storage = createMemoryStorage(),
   appleTouchIconHref = null,
   baseURI = 'http://localhost:3000/',
+  fetchMock = undefined,
+  locationMock = undefined,
+  navigatorMock = undefined,
+  isSecureContext = true,
+  desktopGlobals = {},
+  localHelperUrl = undefined,
 } = {}) {
   const clientCode = readFileSync(resolve(PLUGIN_DIR, 'client.js'), 'utf8');
   const registrations = [];
@@ -146,8 +169,14 @@ function loadClientBundle({
       },
       addEventListener: (type, fn) => winEvents.addEventListener(type, fn),
       removeEventListener: (type, fn) => winEvents.removeEventListener(type, fn),
+      ...desktopGlobals,
     },
     Notification: NotificationMock,
+    fetch: fetchMock,
+    location: locationMock,
+    navigator: navigatorMock,
+    isSecureContext,
+    __DSH_LOCAL_NOTIFY_HELPER_URL__: localHelperUrl,
     localStorage: storage,
     document: {
       get visibilityState() {
@@ -290,6 +319,12 @@ function createClientHarness({
   storage = createMemoryStorage(),
   appleTouchIconHref = null,
   baseURI = 'http://localhost:3000/',
+  fetchMock = undefined,
+  locationMock = undefined,
+  navigatorMock = undefined,
+  isSecureContext = true,
+  desktopGlobals = {},
+  localHelperUrl = undefined,
 } = {}) {
   let windowFocusCalls = 0;
   const openSessionCalls = [];
@@ -301,6 +336,12 @@ function createClientHarness({
     storage,
     appleTouchIconHref,
     baseURI,
+    fetchMock,
+    locationMock,
+    navigatorMock,
+    isSecureContext,
+    desktopGlobals,
+    localHelperUrl,
   });
   const { registration, exports: clientMod, primitives, sandbox } = loaded;
 
@@ -1600,4 +1641,424 @@ test('registered as an installable bundle in profiles/web without double mountin
 
   assert.doesNotThrow(() => loaded.apply({}));
   assert.doesNotThrow(() => loaded.apply({}, null));
+});
+
+// ============================================================================
+// 7. End-to-end native-host-first layered notification integration
+// ============================================================================
+
+test('E2E Local Web: turn/end dispatches through real HTTP webServer to native host first, with Browser/Toast fallback', async () => {
+  const nativeCalls = [];
+  let shouldFailNative = false;
+
+  const dispatcher = createHostDispatcher({
+    platform: 'darwin',
+    mode: 'local',
+    env: { PATH: '/usr/bin', HOME: '/Users/tester' },
+    existsSync: (p) =>
+      p === '/opt/homebrew/bin/terminal-notifier' ||
+      p === '/Applications/DeepSeek Harness.app' ||
+      p === '/Applications/DeepSeek Harness.app/Contents/Resources/icon.png',
+    execFileAsync: async (cmd, args) => {
+      nativeCalls.push({ cmd, args });
+      if (shouldFailNative) {
+        throw new Error('simulated native failure');
+      }
+      return { stdout: '', stderr: '' };
+    },
+  });
+
+  const registeredRoutes = new Map();
+  apply(
+    {
+      fiber: { uid: 42 },
+      inject(deps, cb) {
+        if (deps.includes('webServer')) {
+          cb({
+            webServer: {
+              register(route) {
+                registeredRoutes.set(route.path, route);
+                return () => registeredRoutes.delete(route.path);
+              },
+            },
+            effect(fn) {
+              fn();
+            },
+          });
+        }
+      },
+    },
+    {},
+    { dispatcher },
+  );
+
+  assert.ok(registeredRoutes.has(API_CAPABILITIES_PATH));
+  assert.ok(registeredRoutes.has(API_SEND_PATH));
+
+  const server = createServer((req, res) => {
+    const route = registeredRoutes.get(req.url);
+    if (!route) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    void route.handler(req, res, { principal: { kind: 'owner' } });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  const { port } = server.address();
+  const origin = `http://127.0.0.1:${port}`;
+
+  try {
+    const browserNotifications = [];
+    class MockNotification {
+      static permission = 'granted';
+      constructor(title, opts) {
+        this.title = title;
+        this.opts = opts;
+        this.closed = false;
+        this.close = () => { this.closed = true; };
+        browserNotifications.push(this);
+      }
+    }
+
+    const binding = makeBinding();
+    const h = createClientHarness({
+      initialSettings: { policy: 'unfocused' },
+      initialVisibilityState: 'hidden',
+      initialHasFocus: false,
+      initialStatus: new Map([['sess-local', { running: true, completionUnread: false, completionFailed: false }]]),
+      initialList: { ids: ['sess-local'], byId: { 'sess-local': { id: 'sess-local', title: 'Local Build' } }, phase: 'ready' },
+      bindings: new Map([['sess-local', binding]]),
+      NotificationMock: MockNotification,
+      locationMock: { hostname: '127.0.0.1', href: `${origin}/session/sess-local` },
+      navigatorMock: { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh)' },
+      baseURI: `${origin}/`,
+      appleTouchIconHref: `${origin}/apple-touch-icon.png`,
+      fetchMock: (path, init) => fetch(path.startsWith('http') ? path : `${origin}${path}`, init),
+    });
+
+    // Wait for initial capability probe
+    await waitClaimSettle(40);
+
+    // 1. Unfocused turn/end -> Host native succeeds -> NO duplicate Browser Notification or Toast
+    binding.setEntries([turnEndEntry('completed', { seq: 10, turn: 1 })]);
+    h.statusStore.set(new Map([['sess-local', { running: false, completionUnread: true, completionFailed: false }]]));
+    await waitClaimSettle(120);
+
+    assert.equal(nativeCalls.length, 1);
+    assert.equal(nativeCalls[0].cmd, '/opt/homebrew/bin/terminal-notifier');
+    assert.ok(nativeCalls[0].args.includes('-sender'));
+    assert.ok(nativeCalls[0].args.includes('com.deepseek.dsh'));
+    assert.ok(nativeCalls[0].args.includes('Local Build'));
+    assert.equal(browserNotifications.length, 0, 'Must not double-notify browser when Host native succeeds');
+    assert.equal(h.getNotice().sequence, 0, 'Must not show Toast when Host native succeeds');
+
+    // 2. Host native fails -> degrades cleanly to Browser Notification (with DSH icon & onclick -> openSession)
+    shouldFailNative = true;
+    h.statusStore.set(new Map([['sess-local', { running: true, completionUnread: false, completionFailed: false }]]));
+    binding.setEntries([
+      turnEndEntry('completed', { seq: 10, turn: 1 }),
+      turnEndEntry('completed', { seq: 11, turn: 2 }),
+    ]);
+    h.statusStore.set(new Map([['sess-local', { running: false, completionUnread: true, completionFailed: false }]]));
+    await waitClaimSettle(120);
+
+    assert.equal(nativeCalls.length, 2);
+    assert.equal(browserNotifications.length, 1);
+    assert.equal(browserNotifications[0].title, 'Local Build');
+    assert.equal(browserNotifications[0].opts.icon, `${origin}/apple-touch-icon.png`);
+    browserNotifications[0].onclick();
+    assert.deepEqual(h.openSessionCalls, ['sess-local']);
+    assert.equal(browserNotifications[0].closed, true);
+
+    // 3. Host native fails AND Browser Notification denied -> degrades cleanly to Toast with View
+    MockNotification.permission = 'denied';
+    h.statusStore.set(new Map([['sess-local', { running: true, completionUnread: false, completionFailed: false }]]));
+    binding.setEntries([
+      turnEndEntry('completed', { seq: 10, turn: 1 }),
+      turnEndEntry('completed', { seq: 11, turn: 2 }),
+      turnEndEntry('completed', { seq: 12, turn: 3 }),
+    ]);
+    h.statusStore.set(new Map([['sess-local', { running: false, completionUnread: true, completionFailed: false }]]));
+    await waitClaimSettle(120);
+
+    assert.equal(h.getNotice().sequence, 1);
+    assert.equal(h.getNotice().text, 'Task completed: Local Build');
+    assert.equal(h.getNotice().sessionId, 'sess-local');
+
+    // 4. Reverse-proxied remote header is rejected by Host HTTP route
+    const proxiedRes = await fetch(`${origin}${API_SEND_PATH}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.5' },
+      body: JSON.stringify({ title: 'Blocked', body: 'Remote' }),
+    });
+    assert.equal(proxiedRes.status, 403);
+
+    h.dispose();
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});
+
+test('E2E Multi-tab + Policy preservation in Local Web: two unfocused tabs send only one native notification, focused always shows Toast only', async () => {
+  const nativeSends = [];
+  const sharedStorage = createMemoryStorage();
+  const mockFetch = async (url, init) => {
+    if (url === API_CAPABILITIES_PATH) {
+      return { ok: true, json: async () => ({ available: true, platform: 'darwin', remoteSession: false }) };
+    }
+    if (url === API_SEND_PATH) {
+      nativeSends.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ ok: true, provider: 'macos-osascript' }) };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const binding1 = makeBinding();
+  const binding2 = makeBinding();
+  const common = {
+    initialSettings: { policy: 'always' },
+    initialVisibilityState: 'hidden',
+    initialHasFocus: false,
+    initialStatus: new Map([['sess-mt', { running: true, completionUnread: false, completionFailed: false }]]),
+    initialList: { ids: ['sess-mt'], byId: { 'sess-mt': { id: 'sess-mt', title: 'Multi-tab Job' } }, phase: 'ready' },
+    storage: sharedStorage,
+    locationMock: { hostname: '127.0.0.1', href: 'http://127.0.0.1:3080/' },
+    navigatorMock: { platform: 'MacIntel' },
+    fetchMock: mockFetch,
+  };
+
+  const tab1 = createClientHarness({ ...common, bindings: new Map([['sess-mt', binding1]]) });
+  const tab2 = createClientHarness({ ...common, bindings: new Map([['sess-mt', binding2]]) });
+  await waitClaimSettle(30);
+
+  // Both unfocused tabs observe the exact same turn/end -> cross-tab claim ensures ONLY 1 native send
+  binding1.setEntries([turnEndEntry('completed', { seq: 40, turn: 1 })]);
+  binding2.setEntries([turnEndEntry('completed', { seq: 40, turn: 1 })]);
+  const doneStatus = new Map([['sess-mt', { running: false, completionUnread: true, completionFailed: false }]]);
+  tab1.statusStore.set(doneStatus);
+  tab2.statusStore.set(doneStatus);
+  await waitClaimSettle(120);
+
+  assert.equal(nativeSends.length, 1, 'Two unfocused tabs must emit only one Host native notification');
+  assert.equal(nativeSends[0].title, 'Multi-tab Job');
+
+  // Focus tab1 -> 'always' must show Toast ONLY in tab1 and NEVER send Host native
+  tab1.setFocusState({ visible: true, hasFocus: true });
+  tab1.statusStore.set(new Map([['sess-mt', { running: true, completionUnread: false, completionFailed: false }]]));
+  tab2.statusStore.set(new Map([['sess-mt', { running: true, completionUnread: false, completionFailed: false }]]));
+  binding1.setEntries([turnEndEntry('completed', { seq: 40, turn: 1 }), turnEndEntry('completed', { seq: 41, turn: 2 })]);
+  binding2.setEntries([turnEndEntry('completed', { seq: 40, turn: 1 }), turnEndEntry('completed', { seq: 41, turn: 2 })]);
+  tab1.statusStore.set(doneStatus);
+  tab2.statusStore.set(doneStatus);
+  await waitClaimSettle(120);
+
+  assert.equal(nativeSends.length, 1, 'Focused always policy must not fire Host native notification');
+  assert.equal(tab1.getNotice().sequence, 1);
+  assert.equal(tab2.getNotice().sequence, 0);
+
+  tab1.dispose();
+  tab2.dispose();
+});
+
+test('E2E Scenario isolation: Desktop, Remote Web (with local helper & SSH tunnel), and Pure Remote never call remote Host native API', async () => {
+  const unexpectedHostCalls = [];
+  const helperCalls = [];
+
+  class MockNotification {
+    static permission = 'granted';
+    static instances = [];
+    constructor(title, opts) {
+      this.title = title;
+      this.opts = opts;
+      MockNotification.instances.push(this);
+    }
+  }
+
+  // 1. Desktop (Electron): uses Desktop Notification directly, never calls Host API
+  const desktopBinding = makeBinding();
+  const desktopH = createClientHarness({
+    initialSettings: { policy: 'unfocused' },
+    initialVisibilityState: 'hidden',
+    initialHasFocus: false,
+    initialStatus: new Map([['sess-d', { running: true, completionUnread: false, completionFailed: false }]]),
+    initialList: { ids: ['sess-d'], byId: { 'sess-d': { id: 'sess-d', title: 'Desktop Task' } }, phase: 'ready' },
+    bindings: new Map([['sess-d', desktopBinding]]),
+    NotificationMock: MockNotification,
+    desktopGlobals: { dshDesktopBoot: { ready: () => {} } },
+    locationMock: { hostname: '127.0.0.1', href: 'http://127.0.0.1:3080/' },
+    fetchMock: async (url) => {
+      unexpectedHostCalls.push(url);
+      throw new Error('Desktop must never call host native API');
+    },
+  });
+  desktopBinding.setEntries([turnEndEntry('completed', { seq: 1, turn: 1 })]);
+  desktopH.statusStore.set(new Map([['sess-d', { running: false, completionUnread: true, completionFailed: false }]]));
+  await waitClaimSettle(100);
+  assert.equal(unexpectedHostCalls.length, 0);
+  assert.equal(MockNotification.instances.length, 1);
+  assert.equal(MockNotification.instances[0].title, 'Desktop Task');
+  desktopH.dispose();
+
+  // 2. Remote Web with loopback local helper: never calls remote host, delivers to local helper
+  const remoteBinding = makeBinding();
+  const remoteH = createClientHarness({
+    initialSettings: { policy: 'unfocused' },
+    initialVisibilityState: 'hidden',
+    initialHasFocus: false,
+    initialStatus: new Map([['sess-r', { running: true, completionUnread: false, completionFailed: false }]]),
+    initialList: { ids: ['sess-r'], byId: { 'sess-r': { id: 'sess-r', title: 'Remote Job' } }, phase: 'ready' },
+    bindings: new Map([['sess-r', remoteBinding]]),
+    NotificationMock: MockNotification,
+    locationMock: { hostname: 'dsh.company.internal', href: 'https://dsh.company.internal/' },
+    localHelperUrl: 'http://127.0.0.1:47890/notify',
+    fetchMock: async (url, init) => {
+      if (url === 'http://127.0.0.1:47890/notify') {
+        helperCalls.push(JSON.parse(init.body));
+        return { ok: true, json: async () => ({ ok: true }) };
+      }
+      unexpectedHostCalls.push(url);
+      throw new Error(`Unexpected remote host call: ${url}`);
+    },
+  });
+  remoteBinding.setEntries([turnEndEntry('completed', { seq: 2, turn: 1 })]);
+  remoteH.statusStore.set(new Map([['sess-r', { running: false, completionUnread: true, completionFailed: false }]]));
+  await waitClaimSettle(100);
+  assert.equal(unexpectedHostCalls.length, 0);
+  assert.equal(helperCalls.length, 1);
+  assert.equal(helperCalls[0].title, 'Remote Job');
+  remoteH.dispose();
+
+  // 3. SSH tunnel guard (macOS browser on 127.0.0.1 talking to remote Linux host): falls back to Browser Notification, never calls POST /send
+  const sshBinding = makeBinding();
+  const sshSendCalls = [];
+  const sshH = createClientHarness({
+    initialSettings: { policy: 'unfocused' },
+    initialVisibilityState: 'hidden',
+    initialHasFocus: false,
+    initialStatus: new Map([['sess-ssh', { running: true, completionUnread: false, completionFailed: false }]]),
+    initialList: { ids: ['sess-ssh'], byId: { 'sess-ssh': { id: 'sess-ssh', title: 'SSH Tunnel Job' } }, phase: 'ready' },
+    bindings: new Map([['sess-ssh', sshBinding]]),
+    NotificationMock: MockNotification,
+    locationMock: { hostname: '127.0.0.1', href: 'http://127.0.0.1:3080/' },
+    navigatorMock: { platform: 'MacIntel' },
+    fetchMock: async (url) => {
+      if (url === API_CAPABILITIES_PATH) {
+        return { ok: true, json: async () => ({ available: true, platform: 'linux', remoteSession: false }) };
+      }
+      sshSendCalls.push(url);
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+  });
+  await waitClaimSettle(30);
+  sshBinding.setEntries([turnEndEntry('completed', { seq: 3, turn: 1 })]);
+  sshH.statusStore.set(new Map([['sess-ssh', { running: false, completionUnread: true, completionFailed: false }]]));
+  await waitClaimSettle(100);
+  assert.equal(sshSendCalls.length, 0, 'Platform mismatch over SSH tunnel must never call remote host /send');
+  assert.equal(MockNotification.instances.at(-1).title, 'SSH Tunnel Job');
+  sshH.dispose();
+
+  // 4. Pure Remote (non-secure remote HTTP without Notification API): degrades cleanly to Toast
+  const pureBinding = makeBinding();
+  const pureH = createClientHarness({
+    initialSettings: { policy: 'unfocused' },
+    initialVisibilityState: 'hidden',
+    initialHasFocus: false,
+    initialStatus: new Map([['sess-pr', { running: true, completionUnread: false, completionFailed: false }]]),
+    initialList: { ids: ['sess-pr'], byId: { 'sess-pr': { id: 'sess-pr', title: 'Pure Remote Task' } }, phase: 'ready' },
+    bindings: new Map([['sess-pr', pureBinding]]),
+    NotificationMock: undefined,
+    isSecureContext: false,
+    locationMock: { hostname: '192.168.1.88', href: 'http://192.168.1.88:3080/' },
+  });
+  pureBinding.setEntries([turnEndEntry('completed', { seq: 4, turn: 1 })]);
+  pureH.statusStore.set(new Map([['sess-pr', { running: false, completionUnread: true, completionFailed: false }]]));
+  await waitClaimSettle(100);
+  assert.equal(pureH.getNotice().sequence, 1);
+  assert.equal(pureH.getNotice().text, 'Task completed: Pure Remote Task');
+  assert.equal(pureH.getNotice().sessionId, 'sess-pr');
+  pureH.dispose();
+});
+
+test('Native adapters (macOS & Windows) probe capabilities, resolve DSH icons, prevent injection, and degrade gracefully', async () => {
+  // macOS: terminal-notifier -> osascript fallback + safe on run argv
+  const macProviders = probeMacOsProviders({
+    existsSync: (p) => p === '/opt/homebrew/bin/terminal-notifier' || p === '/usr/bin/osascript' || p === '/Applications/DeepSeek Harness.app',
+    env: { PATH: '/usr/bin', HOME: '/Users/dev' },
+  });
+  assert.deepEqual(macProviders.map((p) => p.id), ['macos-terminal-notifier', 'macos-osascript']);
+  assert.ok(buildTerminalNotifierArgs({ title: 'Hi', body: 'Done' }, { useBundleSender: true, bundleId: 'com.deepseek.dsh' }).includes('-sender'));
+  const osaArgs = buildOsascriptArgs({ title: 'Quote " $(id)', body: 'Body' });
+  assert.equal(osaArgs[1], 'on run argv');
+  assert.ok(!osaArgs.slice(0, 6).join('\n').includes('id'));
+
+  const macRes = await sendMacOsNotification(
+    { title: 'Done', body: 'ok' },
+    {
+      providers: macProviders,
+      execFileAsync: async (cmd) => {
+        if (cmd.includes('terminal-notifier')) throw new Error('boom');
+        return { stdout: '', stderr: '' };
+      },
+    },
+  );
+  assert.equal(macRes.ok, true);
+  assert.equal(macRes.provider, 'macos-osascript');
+
+  // Windows: WinRT Toast (with DSH appLogoOverride icon) -> WinForms Balloon fallback + UTF-16LE EncodedCommand
+  const psPath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  const winProviders = probeWindowsProviders({
+    existsSync: (p) => p === psPath,
+    env: { SystemRoot: 'C:\\Windows' },
+  });
+  assert.deepEqual(winProviders.map((p) => p.id), ['windows-winrt-toast', 'windows-winforms-balloon']);
+  const winIcon = 'C:\\Users\\dev\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\icon.png';
+  assert.equal(
+    resolveDshIconPath({ platform: 'win32', homeDir: 'C:\\Users\\dev', env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' }, existsSync: (p) => p === winIcon }),
+    winIcon,
+  );
+  const { args: winArgs, env: winEnv } = buildWindowsPowerShellInvocation(
+    'windows-winrt-toast',
+    { title: 'Done; calc', body: 'Body' },
+    { baseEnv: {}, iconPath: winIcon },
+  );
+  const decodedPs = Buffer.from(winArgs[5], 'base64').toString('utf16le');
+  assert.ok(decodedPs.includes('appLogoOverride'));
+  assert.ok(!decodedPs.includes('calc'));
+  assert.equal(winEnv.DSH_NOTIFY_ICON, winIcon);
+
+  let winAttempt = 0;
+  const winRes = await sendWindowsNotification(
+    { title: 'Done', body: 'ok' },
+    {
+      providers: winProviders,
+      iconPath: winIcon,
+      execFileAsync: async () => {
+        winAttempt += 1;
+        if (winAttempt === 1) throw new Error('WinRT blocked');
+        return { stdout: '', stderr: '' };
+      },
+    },
+  );
+  assert.equal(winRes.ok, true);
+  assert.equal(winRes.provider, 'windows-winforms-balloon');
+
+  // SSH host auto-disable + public capability strips local icon path
+  const sshCaps = probeHostCapabilities({
+    platform: 'darwin',
+    env: { SSH_CONNECTION: '1.2.3.4 1111 5.6.7.8 22', PATH: '/usr/bin' },
+    existsSync: () => true,
+  });
+  assert.equal(sshCaps.available, false);
+  assert.equal(sshCaps.reason, 'remote-host-session');
+
+  const localCaps = probeHostCapabilities({
+    platform: 'darwin',
+    env: { PATH: '/usr/bin' },
+    existsSync: (p) => p === '/usr/bin/osascript' || p === '/Applications/DeepSeek Harness.app/Contents/Resources/icon.png',
+  });
+  const pubCaps = toPublicCapabilities(localCaps);
+  assert.equal(pubCaps.hasDshIcon, true);
+  assert.equal('iconPath' in pubCaps, false);
 });

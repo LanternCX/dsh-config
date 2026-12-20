@@ -1,18 +1,23 @@
 // Host entry for the task-completion notification bundle.
 //
-// Delivery lives entirely in the Web client (client.js): in-page Toast plus the
-// browser Notification API, which is the OS notification channel for DSH Web on
-// macOS, Windows, and Linux alike. The Host only publishes the volatile Config
-// schema (so the client can read and persist the policy through configForms)
-// and opts out of the auto-generated raw settings page. It deliberately sends
-// no Host OS notifications: the Host may run on a remote machine, and a second
-// channel would duplicate the browser notification.
+// Policy evaluation, focus tracking, cross-tab deduplication, and scenario
+// routing live in the Web client (client.js) so there are never unsolicited or
+// duplicate Host notifications. The Host publishes the volatile Config schema,
+// suppresses the auto-generated raw settings page, and (when `webServer` is
+// present) registers two owner-only, loopback-only native notification endpoints
+// (`GET /api/task-completion-notify/capabilities` and
+// `POST /api/task-completion-notify/send`) so Local Web can prefer macOS/Windows
+// native OS notifications while Desktop, Remote Web, and Pure Remote stay isolated.
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { createHostDispatcher } from './native/dispatcher.mjs';
+import { createRouteHandlers, isLoopbackRequest } from './native/http.mjs';
+import { API_CAPABILITIES_PATH, API_SEND_PATH } from './native/protocol.mjs';
 
 export const name = 'task-completion-notify';
 export const inject = [];
 export const SETTINGS_NAMESPACE = 'task-completion-notify';
+export { API_CAPABILITIES_PATH, API_SEND_PATH, createHostDispatcher, createRouteHandlers, isLoopbackRequest };
 
 /** Codex-style completion notification policies. */
 export const NOTIFICATION_POLICIES = Object.freeze(['always', 'unfocused', 'never']);
@@ -93,7 +98,9 @@ export function createConfigSchema(z) {
 const schemastery = await loadSchemastery();
 export const Config = createConfigSchema(schemastery);
 
-export function apply(ctx) {
+export function apply(ctx, _config = {}, options = {}) {
+  const dispatcher = options.dispatcher || createHostDispatcher(options.dispatcherOptions);
+
   // Suppress the auto-generated raw plugin settings page: the Web client renders
   // a native General > Notifications row via configForms.whileServed.
   if (typeof ctx?.inject === 'function') {
@@ -102,5 +109,37 @@ export function apply(ctx) {
         child.effect(() => child.settings.configure({ auto: false }, ctx.fiber));
       }
     });
+
+    // Expose owner-only, loopback-only native OS notification endpoints on DSH webServer.
+    ctx.inject(['webServer'], (child) => {
+      if (typeof child?.webServer?.register !== 'function' || typeof child.effect !== 'function') {
+        return;
+      }
+      const { handleCapabilities, handleSend } = createRouteHandlers(dispatcher);
+
+      child.effect(
+        () =>
+          child.webServer.register({
+            kind: 'exact',
+            auth: 'required',
+            path: API_CAPABILITIES_PATH,
+            handler: handleCapabilities,
+          }),
+        `task-completion-notify: GET ${API_CAPABILITIES_PATH}`,
+      );
+
+      child.effect(
+        () =>
+          child.webServer.register({
+            kind: 'exact',
+            auth: 'required',
+            path: API_SEND_PATH,
+            handler: handleSend,
+          }),
+        `task-completion-notify: POST ${API_SEND_PATH}`,
+      );
+    });
   }
+
+  return dispatcher;
 }

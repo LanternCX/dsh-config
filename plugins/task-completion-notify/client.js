@@ -18,6 +18,14 @@ window.__ModuleLoader__.load({
 
     const SETTINGS_NAMESPACE = 'task-completion-notify';
     const LOCALE_NAMESPACE = 'settings.taskCompletionNotify';
+    const NATIVE_CAPABILITIES_PATH = '/api/task-completion-notify/capabilities';
+    const NATIVE_SEND_PATH = '/api/task-completion-notify/send';
+    const SCENARIOS = Object.freeze({
+      DESKTOP: 'desktop',
+      LOCAL_WEB: 'local-web',
+      REMOTE_WEB: 'remote-web',
+      PURE_REMOTE: 'pure-remote',
+    });
     const POLICIES = Object.freeze(['always', 'unfocused', 'never']);
     const DEFAULT_POLICY = 'unfocused';
     const MAX_DEDUPE_ENTRIES = 200;
@@ -124,6 +132,168 @@ window.__ModuleLoader__.load({
       const NotificationApi = getNotificationApi();
       if (!NotificationApi) return 'unsupported';
       return typeof NotificationApi.permission === 'string' ? NotificationApi.permission : 'default';
+    }
+
+    function isLoopbackAddress(rawHost) {
+      if (typeof rawHost !== 'string') return false;
+      let host = rawHost.trim().toLowerCase();
+      if (!host) return false;
+      if (host.startsWith('[') && host.endsWith(']')) {
+        host = host.slice(1, -1);
+      }
+      const zoneIdx = host.indexOf('%');
+      if (zoneIdx !== -1) {
+        host = host.slice(0, zoneIdx);
+      }
+      if (host === 'localhost' || host.endsWith('.localhost')) {
+        return true;
+      }
+      if (host === '::1' || host === '0:0:0:0:0:0:0:1') {
+        return true;
+      }
+      if (host.startsWith('::ffff:')) {
+        host = host.slice(7);
+      }
+      if (/^127(?:\.\d{1,3}){3}$/.test(host)) {
+        const octets = host.split('.').map(Number);
+        return octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
+      }
+      return false;
+    }
+
+    function normalizePlatform(raw) {
+      const value = String(raw ?? '').trim().toLowerCase();
+      if (!value) return 'unknown';
+      if (value === 'darwin' || value.includes('mac') || value.includes('os x') || value.includes('macos')) {
+        return 'darwin';
+      }
+      if (value === 'win32' || value.includes('win')) {
+        return 'win32';
+      }
+      if (value === 'linux' || value.includes('linux')) {
+        return 'linux';
+      }
+      return 'unknown';
+    }
+
+    function isDesktopRuntime() {
+      const win = typeof globalThis !== 'undefined' ? globalThis.window : undefined;
+      const nav = typeof globalThis !== 'undefined' ? globalThis.navigator : undefined;
+      const doc = typeof globalThis !== 'undefined' ? globalThis.document : undefined;
+      if (win && (win.dshDesktopBoot || win.dshPlatform || win.__DSH_DESKTOP__)) {
+        return true;
+      }
+      if (typeof nav?.userAgent === 'string' && /\bElectron\//i.test(nav.userAgent)) {
+        return true;
+      }
+      if (doc?.documentElement?.hasAttribute?.('data-windows-titlebar')) {
+        return true;
+      }
+      return false;
+    }
+
+    function detectClientPlatform() {
+      const nav = typeof globalThis !== 'undefined' ? globalThis.navigator : undefined;
+      for (const item of [nav?.userAgentData?.platform, nav?.platform, nav?.userAgent]) {
+        const normalized = normalizePlatform(item);
+        if (normalized !== 'unknown') return normalized;
+      }
+      return 'unknown';
+    }
+
+    function getPageHostname() {
+      const loc = typeof globalThis !== 'undefined' ? globalThis.location : undefined;
+      if (typeof loc?.hostname === 'string' && loc.hostname.length > 0) {
+        return loc.hostname;
+      }
+      const doc = typeof globalThis !== 'undefined' ? globalThis.document : undefined;
+      if (typeof doc?.baseURI === 'string' && doc.baseURI.length > 0) {
+        try {
+          return new URL(doc.baseURI).hostname;
+        } catch {
+          // Ignore unparseable baseURI.
+        }
+      }
+      return '';
+    }
+
+    function getPageHref() {
+      const loc = typeof globalThis !== 'undefined' ? globalThis.location : undefined;
+      const raw =
+        (typeof loc?.href === 'string' && loc.href.length > 0 ? loc.href : null) ||
+        (typeof globalThis !== 'undefined' && typeof globalThis.document?.baseURI === 'string'
+          ? globalThis.document.baseURI
+          : null);
+      if (!raw) return undefined;
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.href;
+        }
+      } catch {
+        // Ignore invalid URL.
+      }
+      return undefined;
+    }
+
+    function isValidLocalHelperUrl(rawUrl) {
+      if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+      try {
+        const parsed = new URL(rawUrl.trim());
+        return (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          isLoopbackAddress(parsed.hostname)
+        );
+      } catch {
+        return false;
+      }
+    }
+
+    function resolveLocalHelperUrl(options = {}) {
+      if (typeof options.localHelperUrl === 'string' && options.localHelperUrl.trim()) {
+        return options.localHelperUrl.trim();
+      }
+      const globalUrl =
+        typeof globalThis !== 'undefined' ? globalThis.__DSH_LOCAL_NOTIFY_HELPER_URL__ : undefined;
+      return typeof globalUrl === 'string' && globalUrl.trim() ? globalUrl.trim() : null;
+    }
+
+    function detectNotificationScenario(hostCapabilities, options = {}) {
+      if (isDesktopRuntime()) {
+        return SCENARIOS.DESKTOP;
+      }
+
+      const hostname = typeof options.hostname === 'string' ? options.hostname : getPageHostname();
+      const pageIsLoopback = isLoopbackAddress(hostname);
+      const clientPlatform = detectClientPlatform();
+      const hostPlatform = normalizePlatform(hostCapabilities?.platform);
+      const platformMismatch =
+        clientPlatform !== 'unknown' &&
+        hostPlatform !== 'unknown' &&
+        clientPlatform !== hostPlatform;
+
+      if (
+        pageIsLoopback &&
+        !platformMismatch &&
+        hostCapabilities &&
+        hostCapabilities.available === true &&
+        hostCapabilities.remoteSession !== true
+      ) {
+        return SCENARIOS.LOCAL_WEB;
+      }
+
+      const hasBrowser = typeof globalThis !== 'undefined' && Boolean(globalThis.window);
+      const hasNotificationApi = Boolean(getNotificationApi());
+      const isSecure =
+        typeof globalThis !== 'undefined' && typeof globalThis.isSecureContext === 'boolean'
+          ? globalThis.isSecureContext
+          : true;
+      const helperUrl = resolveLocalHelperUrl(options);
+
+      if (hasBrowser && (isValidLocalHelperUrl(helperUrl) || (hasNotificationApi && isSecure))) {
+        return SCENARIOS.REMOTE_WEB;
+      }
+      return SCENARIOS.PURE_REMOTE;
     }
 
     function getNotificationIconUrl() {
@@ -614,7 +784,106 @@ window.__ModuleLoader__.load({
         this.excludedSessions = new Map();
         this.retained = new Map();
         this.pendingChecks = new Map();
+        this.hostCapabilities = options.hostCapabilities ?? null;
+        this.capabilitiesLoaded = options.hostCapabilities !== undefined;
+        this.capabilitiesPromise = null;
+        this.localHelperUrl = options.localHelperUrl;
         this.disposed = false;
+      }
+
+      detectScenario() {
+        return detectNotificationScenario(this.hostCapabilities, {
+          localHelperUrl: this.localHelperUrl,
+        });
+      }
+
+      async probeHostCapabilities(force = false) {
+        if (this.capabilitiesLoaded && !force) {
+          return this.hostCapabilities;
+        }
+        if (this.capabilitiesPromise && !force) {
+          return this.capabilitiesPromise;
+        }
+        const fetchFn = typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function'
+          ? globalThis.fetch
+          : null;
+        if (isDesktopRuntime() || !isLoopbackAddress(getPageHostname()) || !fetchFn) {
+          this.hostCapabilities = null;
+          this.capabilitiesLoaded = true;
+          return this.hostCapabilities;
+        }
+        const promise = (async () => {
+          try {
+            const res = await fetchFn(NATIVE_CAPABILITIES_PATH, {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json' },
+            });
+            this.hostCapabilities = res && res.ok ? await res.json() : null;
+          } catch {
+            this.hostCapabilities = null;
+          }
+          this.capabilitiesLoaded = true;
+          this.capabilitiesPromise = null;
+          return this.hostCapabilities;
+        })();
+        this.capabilitiesPromise = promise;
+        return promise;
+      }
+
+      async sendHostNativeNotification(title, sessionId, identity) {
+        const fetchFn = typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function'
+          ? globalThis.fetch
+          : null;
+        if (!fetchFn) return false;
+        try {
+          const res = await fetchFn(NATIVE_SEND_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'content-type': 'application/json',
+              accept: 'application/json',
+            },
+            body: JSON.stringify({
+              title,
+              body: this.t('browser.body'),
+              tag: identity || undefined,
+              sessionId: sessionId || undefined,
+              url: getPageHref(),
+            }),
+          });
+          if (!res || !res.ok) return false;
+          const data = await res.json().catch(() => ({ ok: true }));
+          return data?.ok === true;
+        } catch {
+          return false;
+        }
+      }
+
+      async sendLocalHelperNotification(helperUrl, title, sessionId, identity) {
+        const fetchFn = typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function'
+          ? globalThis.fetch
+          : null;
+        if (!fetchFn || !isValidLocalHelperUrl(helperUrl)) return false;
+        try {
+          const res = await fetchFn(helperUrl, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              accept: 'application/json',
+            },
+            body: JSON.stringify({
+              title,
+              body: this.t('browser.body'),
+              tag: identity || undefined,
+              sessionId: sessionId || undefined,
+              url: getPageHref(),
+            }),
+          });
+          return Boolean(res && res.ok);
+        } catch {
+          return false;
+        }
       }
 
       getPolicy() {
@@ -647,6 +916,7 @@ window.__ModuleLoader__.load({
 
       start() {
         const stopCoordinator = this.coordinator.start();
+        void this.probeHostCapabilities();
         const statusService = this.ctx.uiSession?.sessionStatus;
         if (!statusService || typeof statusService.getSnapshot !== 'function' || typeof statusService.subscribe !== 'function') {
           return () => {
@@ -860,15 +1130,65 @@ window.__ModuleLoader__.load({
         }
 
         // Unfocused ('unfocused' or 'always'): coordinate across open tabs so
-        // only one tab delivers. Prefer Browser Notification; fall back to the
-        // in-page Toast only if Browser Notification is unavailable.
+        // only one tab delivers. Layer delivery by runtime scenario:
+        //   - desktop:     Desktop native Notification -> Toast (never Host API)
+        //   - local-web:   Host native OS Notification -> Browser Notification -> Toast
+        //   - remote-web / pure-remote: optional loopback Local Helper -> Browser Notification -> Toast
         this.coordinator.claimCompletion(identity, () => {
           if (this.disposed) return;
-          const sent = this.showBrowserNotification(notificationTitle, sessionId);
-          if (!sent) {
-            this.showToast(toastText, 'success', TOAST_HOLD_MS, sessionId);
-          }
+          void this.deliverUnfocusedNotification(notificationTitle, toastText, sessionId, identity);
         });
+      }
+
+      deliverFallbackNotification(notificationTitle, toastText, sessionId) {
+        if (this.disposed) return;
+        const sent = this.showBrowserNotification(notificationTitle, sessionId);
+        if (!sent) {
+          this.showToast(toastText, 'success', TOAST_HOLD_MS, sessionId);
+        }
+      }
+
+      deliverUnfocusedNotification(notificationTitle, toastText, sessionId, identity) {
+        if (this.disposed) return;
+
+        const hasFetch = typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function';
+        const needsProbe =
+          !this.capabilitiesLoaded &&
+          !isDesktopRuntime() &&
+          isLoopbackAddress(getPageHostname()) &&
+          hasFetch;
+
+        const runAfterProbe = () => {
+          if (this.disposed) return;
+          const scenario = this.detectScenario();
+
+          if (scenario === SCENARIOS.DESKTOP) {
+            this.deliverFallbackNotification(notificationTitle, toastText, sessionId);
+            return;
+          }
+
+          if (scenario === SCENARIOS.LOCAL_WEB && hasFetch) {
+            return this.sendHostNativeNotification(notificationTitle, sessionId, identity).then((sentNative) => {
+              if (this.disposed || sentNative) return;
+              this.deliverFallbackNotification(notificationTitle, toastText, sessionId);
+            });
+          }
+
+          const helperUrl = resolveLocalHelperUrl({ localHelperUrl: this.localHelperUrl });
+          if (isValidLocalHelperUrl(helperUrl) && hasFetch) {
+            return this.sendLocalHelperNotification(helperUrl, notificationTitle, sessionId, identity).then((sentHelper) => {
+              if (this.disposed || sentHelper) return;
+              this.deliverFallbackNotification(notificationTitle, toastText, sessionId);
+            });
+          }
+
+          this.deliverFallbackNotification(notificationTitle, toastText, sessionId);
+        };
+
+        if (needsProbe) {
+          return this.probeHostCapabilities().then(() => runAfterProbe());
+        }
+        return runAfterProbe();
       }
 
       evaluateBindingCompletion(sessionId, binding) {
@@ -1363,6 +1683,12 @@ window.__ModuleLoader__.load({
     exports.getTurnEndIdentity = getTurnEndIdentity;
     exports.getNotificationIconUrl = getNotificationIconUrl;
     exports.readDocumentFocused = readDocumentFocused;
+    exports.SCENARIOS = SCENARIOS;
+    exports.NATIVE_CAPABILITIES_PATH = NATIVE_CAPABILITIES_PATH;
+    exports.NATIVE_SEND_PATH = NATIVE_SEND_PATH;
+    exports.isLoopbackAddress = isLoopbackAddress;
+    exports.isDesktopRuntime = isDesktopRuntime;
+    exports.detectNotificationScenario = detectNotificationScenario;
     return module.exports;
   },
   meta: () => ({
