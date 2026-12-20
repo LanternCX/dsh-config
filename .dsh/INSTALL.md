@@ -45,6 +45,7 @@
      node --test plugins/message-edit-rewind/index.test.mjs
      node --test plugins/task-completion-notify/index.test.mjs
      ```
-   - 若未热加载，提示用户在任务结束后重启 Web。配置解析失败时恢复本次修改前的备份，说明原因。
+   - 若未热加载，提示用户在任务结束后重启 Web 并刷新浏览器页面。配置解析失败时恢复本次修改前的备份，说明原因。
+   - 安装任务完成提醒后，macOS 首次触发会请求系统通知授权，必须提醒用户点击「允许」并在「系统设置 → 通知 → DeepSeek Harness」确认已开启横幅或提醒。
 
 语音输入沿用官方自动模式。未配置云端识别时，在语音输入设置中准备本地 SenseVoice 模型。区分插件已启用和模型已就绪，报告未完成项。
