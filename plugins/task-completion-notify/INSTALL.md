@@ -107,6 +107,9 @@ dsh --profile web --patch ./profiles/web/task-completion-notify.patch.yml --dump
 # 运行本插件测试（在 macOS 上包含真实 helper 构建与通知投递验证）
 node --test plugins/task-completion-notify/index.test.mjs
 
+# 运行真实浏览器（Chrome CDP）端到端测试（焦点/多标签/策略/真实 POST 与原生 helper）
+node plugins/task-completion-notify/e2e.mjs
+
 # 运行仓库全部插件测试
 node --test plugins/*/*.test.mjs
 ```

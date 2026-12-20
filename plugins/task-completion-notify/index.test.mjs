@@ -108,7 +108,13 @@ function loadClient(env = {}) {
 
 function createHarness(opts = {}) {
   const listStore = createSnapshotStore(opts.list || { ids: ['s1'], byId: { s1: { title: 'Refactor API' } } });
-  const statusStore = createSnapshotStore(opts.status || { byId: { s1: { running: false } } });
+  let statusMap = new Map(Object.entries(opts.status || { s1: { running: false } }));
+  const statusSubs = new Set();
+  const statusStore = {
+    getSnapshot: () => statusMap,
+    subscribe: (fn) => { statusSubs.add(fn); return () => statusSubs.delete(fn); },
+    setStatus: (id, st) => { statusMap = new Map(statusMap); statusMap.set(id, st); for (const s of statusSubs) s(); },
+  };
   const bindings = new Map();
   const retained = new Map();
   const opened = [];
@@ -138,11 +144,10 @@ function createHarness(opts = {}) {
       retain: (id) => {
         const entry = { released: false, ready: Promise.resolve(bindings.get(id)) };
         retained.set(id, entry);
-        return { ready: entry.ready, release: () => { entry.released = true; } };
+        return { binding: bindings.get(id), ready: entry.ready, release: () => { entry.released = true; } };
       },
     },
-    uiSession: { getBinding: (id) => bindings.get(id) },
-    'uiSession.sessionStatus': statusStore,
+    uiSession: { getBinding: (id) => bindings.get(id), sessionStatus: statusStore },
     uiWorkspace: { openSession: (id) => opened.push(id) },
   };
   return { ctx, form, listStore, statusStore, bindings, retained, opened, makeBinding };
@@ -200,9 +205,9 @@ test('Policy matrix: always, unfocused, never across focused and unfocused state
     const h = createHarness({ policy, entries: { s1: [] } });
     const ctrl = new env.mod.TaskCompletionController(h.ctx, h.form, {}, { coordinatorOptions: { claimSettleMs: 0 } });
     const stop = ctrl.start();
-    h.statusStore.update((d) => { d.byId.s1 = { running: true }; });
+    h.statusStore.setStatus('s1', { running: true });
     h.bindings.get('s1').eventSource.update((d) => { d.entries.push({ type: 'event', event: { type: 'turn/end', seq: 10, data: { reason: { kind: 'completed' } } } }); });
-    h.statusStore.update((d) => { d.byId.s1 = { running: false }; });
+    h.statusStore.setStatus('s1', { running: false });
     await new Promise((r) => setTimeout(r, 15));
     stop();
     return { toast: ctrl.noticeState.getSnapshot().text, notes: notes.length };
@@ -237,12 +242,12 @@ test('Focus tracking and multi-tab deduplication (Web Locks + fallback + focused
   // Focusing tabA suppresses unfocused tabB via focus lease
   tabA.setFocus(true, 'visible');
   tabA.emitWin('focus');
-  assert.equal(cA.localFocused, true);
+  assert.equal(cA.isOwnTabFocused(), true);
   assert.equal(cB.isAnyTabFocused(), true);
 
   tabA.setFocus(false, 'hidden');
   tabA.emitDoc('visibilitychange');
-  assert.equal(cA.localFocused, false);
+  assert.equal(cA.isOwnTabFocused(), false);
   assert.equal(cB.isAnyTabFocused(), false);
   sA(); sB();
 });
@@ -279,9 +284,9 @@ test('Session and turn filtering skips non-root/failed/replayed and retains back
   // Baseline seeding suppresses seq 1; async turn/end seq 2 triggers after running -> false and releases retain
   const ctrl = new env.mod.TaskCompletionController(h.ctx, h.form, {});
   const stop = ctrl.start();
-  h.statusStore.update((d) => { d.byId.root = { running: true }; });
+  h.statusStore.setStatus('root', { running: true });
   assert.equal(h.retained.has('root'), true);
-  h.statusStore.update((d) => { d.byId.root = { running: false }; });
+  h.statusStore.setStatus('root', { running: false });
   assert.equal(ctrl.noticeState.getSnapshot().text, null);
   h.bindings.get('root').eventSource.update((d) => { d.entries.push({ type: 'event', event: { type: 'turn/end', seq: 2, data: { reason: { kind: 'completed' } } } }); });
   assert.equal(ctrl.noticeState.getSnapshot().text, 'Task completed: Root');
@@ -332,7 +337,7 @@ test('Settings UI row, Toast View action, Browser Notification click, and Local-
   // 2. Local Web calls Host POST -> fallback to Browser Notification -> fallback to Toast
   const fetchCalls = [];
   env.sandbox.fetch = async (url, init) => { fetchCalls.push({ url, body: JSON.parse(init.body) }); return { ok: false }; };
-  await ctrl.dispatchUnfocusedAlert('Task completed: Refactor API', 's1', 's1\x00seq\x009');
+  await ctrl.dispatchUnfocusedAlert('Refactor API', 'Task completed: Refactor API', 's1', 's1\x00seq\x009');
   assert.equal(fetchCalls.length, 1);
   assert.equal(fetchCalls[0].url, API_SEND_PATH);
   assert.equal(clicked.length, 1);
@@ -345,8 +350,8 @@ test('Settings UI row, Toast View action, Browser Notification click, and Local-
   // Remote Web & Desktop never call Host POST
   const remoteEnv = loadClient({ focused: false, platform: 'MacIntel', href: 'https://dsh.example.com/', fetch: async () => { throw new Error('must not call host'); } });
   const rCtrl = new remoteEnv.mod.TaskCompletionController(h.ctx, h.form, {});
-  await rCtrl.dispatchUnfocusedAlert('Remote done', 's1', 'id1');
-  assert.equal(rCtrl.noticeState.getSnapshot().text, 'Remote done');
+  await rCtrl.dispatchUnfocusedAlert('Remote done', 'Task completed: Remote done', 's1', 'id1');
+  assert.equal(rCtrl.noticeState.getSnapshot().text, 'Task completed: Remote done');
 
   const deskEnv = loadClient({ focused: false, platform: 'MacIntel', window: { dshDesktopBoot: true }, fetch: async () => { throw new Error('must not call host'); } });
   assert.equal(deskEnv.mod.isLocalNativeSupported(), false);

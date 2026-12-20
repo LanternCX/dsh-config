@@ -105,7 +105,10 @@ export async function sendMacosNotification(payload, options = {}) {
       clearTimeout(timer);
       child.stdout?.removeAllListeners();
       child.removeAllListeners();
-      if (result.ok) child.unref?.();
+      if (result.ok) {
+        child.stdout?.destroy?.();
+        child.unref?.();
+      }
       resolve(result);
     };
     const timer = setTimeout(() => {

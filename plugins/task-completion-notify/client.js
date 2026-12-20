@@ -120,10 +120,13 @@ window.__ModuleLoader__.load({
         this.getStorage = opts.getStorage || (() => { try { return globalThis.localStorage || null; } catch { return null; } });
         this.getLocks = opts.getLocks || (() => { try { return globalThis.navigator?.locks || null; } catch { return null; } });
         this.isFocusedFn = opts.isFocused || readDocumentFocused;
-        this.localFocused = this.isFocusedFn();
+        this.forcedUnfocused = false;
         this.pendingClaims = new Set();
         this.refreshTimer = null;
         this.disposed = false;
+      }
+      isOwnTabFocused() {
+        return !this.forcedUnfocused && Boolean(this.isFocusedFn());
       }
       writeFocusLease() {
         try { this.getStorage()?.setItem(FOCUS_LEASE_KEY, JSON.stringify({ tabId: this.tabId, expiresAt: this.now() + this.leaseTtlMs })); } catch {}
@@ -134,8 +137,17 @@ window.__ModuleLoader__.load({
           if (parseJson(s?.getItem(FOCUS_LEASE_KEY))?.tabId === this.tabId) s.removeItem(FOCUS_LEASE_KEY);
         } catch {}
       }
+      syncFocusLease() {
+        if (this.disposed) return;
+        if (this.isOwnTabFocused()) this.writeFocusLease();
+        else this.releaseFocusLease();
+      }
       isAnyTabFocused() {
-        if (this.localFocused) return true;
+        if (this.isOwnTabFocused()) {
+          this.writeFocusLease();
+          return true;
+        }
+        this.releaseFocusLease();
         try {
           const lease = parseJson(this.getStorage()?.getItem(FOCUS_LEASE_KEY));
           return Boolean(lease && lease.tabId !== this.tabId && lease.expiresAt > this.now());
@@ -143,24 +155,31 @@ window.__ModuleLoader__.load({
       }
       start() {
         this.disposed = false;
-        const sync = (f) => { this.localFocused = f; f ? this.writeFocusLease() : this.releaseFocusLease(); };
-        const onFocus = () => sync(this.isFocusedFn());
-        const onBlur = () => sync(false);
-        sync(this.isFocusedFn());
+        const onFocus = () => { this.forcedUnfocused = false; this.syncFocusLease(); };
+        const onBlur = () => { this.forcedUnfocused = true; this.releaseFocusLease(); };
+        const onVis = () => {
+          const vis = globalThis.document?.visibilityState;
+          if (vis === 'hidden') this.forcedUnfocused = true;
+          else if (vis === 'visible') this.forcedUnfocused = false;
+          this.syncFocusLease();
+        };
+        this.syncFocusLease();
         const { window: win, document: doc } = globalThis;
-        for (const [el, ev, fn] of [[win, 'focus', onFocus], [win, 'blur', onBlur], [win, 'pageshow', onFocus], [win, 'pagehide', onBlur], [doc, 'visibilitychange', onFocus]]) {
-          el?.addEventListener?.(ev, fn);
-        }
-        this.refreshTimer = setInterval(() => { if (this.localFocused) this.writeFocusLease(); }, 5000);
+        const bindings = [
+          [win, 'focus', onFocus], [win, 'blur', onBlur],
+          [win, 'pageshow', onFocus], [win, 'pagehide', onBlur], [win, 'beforeunload', onBlur],
+          [doc, 'visibilitychange', onVis],
+        ];
+        for (const [el, ev, fn] of bindings) el?.addEventListener?.(ev, fn);
+        this.refreshTimer = setInterval(() => this.syncFocusLease(), 5000);
+        this.refreshTimer?.unref?.();
         return () => {
           this.disposed = true;
           clearInterval(this.refreshTimer);
           this.refreshTimer = null;
           for (const cancel of this.pendingClaims) cancel();
           this.pendingClaims.clear();
-          for (const [el, ev, fn] of [[win, 'focus', onFocus], [win, 'blur', onBlur], [win, 'pageshow', onFocus], [win, 'pagehide', onBlur], [doc, 'visibilitychange', onFocus]]) {
-            el?.removeEventListener?.(ev, fn);
-          }
+          for (const [el, ev, fn] of bindings) el?.removeEventListener?.(ev, fn);
           this.releaseFocusLease();
         };
       }
@@ -268,16 +287,32 @@ window.__ModuleLoader__.load({
         const ref = this.syncedConfig?.policy;
         return normalizePolicy(typeof ref?.get === 'function' ? ref.get() : ref);
       }
-      getBinding(id, entry) { return entry?.binding || this.ctx.sessions?.binding?.(id) || this.ctx.uiSession?.getBinding?.(id); }
+      getBinding(id, entry = this.retained.get(id)) {
+        if (entry?.binding) return entry.binding;
+        try { if (entry?.ref?.binding) return entry.ref.binding; } catch {}
+        return this.ctx.sessions?.binding?.(id) || this.ctx.uiSession?.getBinding?.(id);
+      }
       seedSession(id, b) { const tid = getTurnEndIdentity(id, findLatestTurnEndEvent(b)); if (tid) rememberKey(this.seenTurnEnds, tid, true); }
       seedAll() { for (const id of this.ctx.sessions?.list?.getSnapshot?.()?.ids || []) this.seedSession(id, this.getBinding(id)); }
       retainSession(id) {
-        if (this.retained.has(id) || typeof this.ctx.sessions?.retain !== 'function') return this.retained.get(id);
-        const ref = this.ctx.sessions.retain(id);
+        if (this.disposed || this.retained.has(id) || typeof this.ctx.sessions?.retain !== 'function') return this.retained.get(id);
+        let ref;
+        try { ref = this.ctx.sessions.retain(id, { source: SETTINGS_NAMESPACE }); } catch { return undefined; }
+        if (!ref) return undefined;
         const entry = { ref, binding: this.ctx.sessions.binding?.(id) || null };
         this.retained.set(id, entry);
-        ref?.ready?.then?.((b) => { if (!this.disposed && this.retained.get(id) === entry) entry.binding = b || entry.binding; }, () => {});
+        ref?.ready?.then?.((b) => {
+          if (this.disposed || this.retained.get(id) !== entry) return;
+          entry.binding = b || this.getBinding(id, entry);
+          if (this.prevRunning.get(id) === true) this.seedSession(id, entry.binding);
+        }, () => { if (this.retained.get(id) === entry) this.releaseRetained(id); });
         return entry;
+      }
+      retainRunningSessions() {
+        if (this.getPolicy() === 'never') return;
+        for (const [id, running] of this.prevRunning) {
+          if (running === true && isOrdinaryRootClientSession(id, this.ctx.sessions)) this.retainSession(id);
+        }
       }
       releaseRetained(id) {
         const e = this.retained.get(id);
@@ -286,28 +321,51 @@ window.__ModuleLoader__.load({
         try { e.ref?.release?.(); } catch {}
       }
       cancelPending(id) { const fn = this.pendingChecks.get(id); if (fn) { this.pendingChecks.delete(id); fn(); } }
+      iterStatusEntries(snap) {
+        if (!snap) return [];
+        if (typeof snap[Symbol.iterator] === 'function') return [...snap];
+        const byId = snap.byId && typeof snap.byId === 'object' ? snap.byId : snap;
+        return typeof byId === 'object' ? Object.entries(byId) : [];
+      }
       start() {
         this.disposed = false;
         const stopCoord = this.coordinator.start();
-        this.seedAll();
-        const store = this.ctx['uiSession.sessionStatus'];
-        const sync = () => {
-          if (this.disposed || !store?.getSnapshot) return;
-          const byId = store.getSnapshot()?.byId || store.getSnapshot() || {};
-          for (const [id, st] of Object.entries(byId)) {
+        const store = this.ctx.uiSession?.sessionStatus || this.ctx['uiSession.sessionStatus'];
+        if (!store?.getSnapshot || !store?.subscribe) {
+          return () => { this.disposed = true; stopCoord?.(); };
+        }
+        // Seed baseline without notifying for pre-existing completed sessions.
+        this.prevRunning.clear();
+        for (const [id, st] of this.iterStatusEntries(store.getSnapshot())) {
+          const running = Boolean(st?.running);
+          this.prevRunning.set(id, running);
+          const b = this.getBinding(id);
+          this.seedSession(id, b);
+          if (running && this.getPolicy() !== 'never' && isOrdinaryRootClientSession(id, this.ctx.sessions, b)) {
+            this.retainSession(id);
+          }
+        }
+        const unsub = store.subscribe(() => {
+          if (this.disposed) return;
+          const entries = this.iterStatusEntries(store.getSnapshot());
+          const currentIds = new Set();
+          for (const [id, st] of entries) {
+            currentIds.add(id);
             const running = Boolean(st?.running);
             const was = this.prevRunning.get(id) === true;
             this.prevRunning.set(id, running);
-            if (running && !was && this.getPolicy() !== 'never' && isOrdinaryRootClientSession(id, this.ctx.sessions)) {
+            if (running && !was) {
               this.cancelPending(id);
-              this.retainSession(id);
+              this.seedSession(id, this.getBinding(id));
+              if (this.getPolicy() !== 'never' && isOrdinaryRootClientSession(id, this.ctx.sessions)) this.retainSession(id);
             } else if (!running && was) {
               this.onRunningEnded(id, st);
             }
           }
-        };
-        sync();
-        const unsub = store?.subscribe?.(sync);
+          for (const id of [...this.prevRunning.keys()]) {
+            if (!currentIds.has(id)) { this.prevRunning.delete(id); this.releaseRetained(id); }
+          }
+        });
         return () => {
           this.disposed = true;
           unsub?.();
@@ -317,7 +375,8 @@ window.__ModuleLoader__.load({
         };
       }
       evaluateBinding(id, b) {
-        if (!b || !isOrdinaryRootClientSession(id, this.ctx.sessions, b)) return 'handled';
+        if (!b) return 'waiting';
+        if (this.getPolicy() === 'never' || !isOrdinaryRootClientSession(id, this.ctx.sessions, b)) return 'handled';
         const ev = findLatestTurnEndEvent(b);
         if (!ev) return 'waiting';
         const tid = getTurnEndIdentity(id, ev);
@@ -360,21 +419,22 @@ window.__ModuleLoader__.load({
         if (focused && policy === 'unfocused') return;
         const s = this.ctx.sessions?.list?.getSnapshot?.()?.byId?.[sessionId];
         const title = cleanText(s?.displayTitle || s?.title || '', 80);
-        const text = title ? this.t('toast.completed', { title }) : this.t('toast.completedFallback');
-        if (focused) { if (this.coordinator.localFocused) this.showToast(text, 'success', 4000, sessionId); return; }
+        const toastText = title ? this.t('toast.completed', { title }) : this.t('toast.completedFallback');
+        const noteTitle = title || this.t('toast.completedFallback');
+        if (focused) { if (this.coordinator.isOwnTabFocused()) this.showToast(toastText, 'success', 4000, sessionId); return; }
         this.coordinator.claimCompletion(identity, () => {
           if (this.disposed || this.getPolicy() === 'never') return;
           if (this.coordinator.isAnyTabFocused()) {
-            if (this.getPolicy() === 'always' && this.coordinator.localFocused) this.showToast(text, 'success', 4000, sessionId);
+            if (this.getPolicy() === 'always' && this.coordinator.isOwnTabFocused()) this.showToast(toastText, 'success', 4000, sessionId);
             return;
           }
-          void this.dispatchUnfocusedAlert(text, sessionId, identity);
+          void this.dispatchUnfocusedAlert(noteTitle, toastText, sessionId, identity);
         });
       }
-      async dispatchUnfocusedAlert(title, sessionId, identity) {
-        if (isLocalNativeSupported() && await this.sendHostNative(title, identity)) return;
-        if (this.showBrowserNotification(title, sessionId)) return;
-        this.showToast(title, 'success', 4000, sessionId);
+      async dispatchUnfocusedAlert(noteTitle, toastText, sessionId, identity) {
+        if (isLocalNativeSupported() && await this.sendHostNative(noteTitle, identity)) return;
+        if (this.showBrowserNotification(noteTitle, sessionId)) return;
+        this.showToast(toastText, 'success', 4000, sessionId);
       }
       async sendHostNative(title, identity) {
         if (typeof globalThis.fetch !== 'function') return false;
@@ -413,7 +473,7 @@ window.__ModuleLoader__.load({
         let ok = false;
         try { ok = await this.form.set('policy', next); } catch {}
         this.mutationState.update((d) => { d.busy = false; });
-        if (ok && next !== 'never') this.seedAll();
+        if (ok && next !== 'never') { this.seedAll(); this.retainRunningSessions(); }
         else if (!ok) this.showToast(this.t('toast.failed'), 'error', 4000, null);
         return ok;
       }
