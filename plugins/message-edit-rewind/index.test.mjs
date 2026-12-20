@@ -60,6 +60,22 @@ function FakeSwitch(props) {
   return { type: 'Switch', props };
 }
 
+function FakeButton(props) {
+  return { type: 'Button', props };
+}
+
+function FakeStateDot(props) {
+  return { type: 'StateDot', props };
+}
+
+function FakeEditIcon(props) {
+  return { type: 'IconEditOutlineRegular', props };
+}
+
+function FakeBranchIcon(props) {
+  return { type: 'IconBranchOutlineRegular', props };
+}
+
 function loadClientModule() {
   const code = readFileSync(join(PLUGIN_DIR, 'client.js'), 'utf8');
   let loaded = null;
@@ -76,13 +92,26 @@ function loadClientModule() {
   const fakeReact = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useSyncExternalStore: (_sub, getSnap) => getSnap(),
+    useRef: (initial) => ({ current: initial }),
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+    useId: () => 'test-id',
   };
   const mod = loaded.factory((dep) => {
     if (dep === 'react') return fakeReact;
-    if (dep === '@deepseek-ai/dsh-client-ui-primitives/client') return { Switch: FakeSwitch };
+    if (dep === '@deepseek-ai/dsh-client-ui-primitives/client') {
+      return {
+        Button: FakeButton,
+        Switch: FakeSwitch,
+        StateDot: FakeStateDot,
+        IconEditOutlineRegular: FakeEditIcon,
+        IconBranchOutlineRegular: FakeBranchIcon,
+        observeComposition: () => ({ guards: () => false, dispose: () => {} }),
+      };
+    }
     throw new Error(`Unexpected require(${dep})`);
   });
-  return { id: loaded.id, mod, code };
+  return { id: loaded.id, meta: loaded.meta, mod, code };
 }
 
 function createFakeConfigForm(initial = { status: 'ready', value: { enabled: true }, writable: true }) {
@@ -109,10 +138,31 @@ function createFakeConfigForm(initial = { status: 'ready', value: { enabled: tru
   };
 }
 
-test('package.json, cordis.patch.yml, and client.js satisfy real DSH bundle discovery contract', () => {
+function registerSlotsHelper(registeredSlots) {
+  return {
+    inject: (_name, factory) => {
+      const result = factory();
+      if (result && typeof result[Symbol.iterator] === 'function') {
+        const disposers = [...result];
+        return () => {
+          for (const d of disposers) {
+            if (typeof d === 'function') d();
+          }
+        };
+      }
+      return result;
+    },
+    register(opts, Component) {
+      registeredSlots.push({ opts, Component });
+      return () => {};
+    },
+  };
+}
+
+test('package.json, cordis.patch.yml, and client.js satisfy real DSH bundle discovery, contextMenus, and stylesheets contract', () => {
   const pkg = JSON.parse(readFileSync(join(PLUGIN_DIR, 'package.json'), 'utf8'));
   const patchYml = readFileSync(join(PLUGIN_DIR, 'cordis.patch.yml'), 'utf8');
-  const { id, mod, code } = loadClientModule();
+  const { id, meta, mod, code } = loadClientModule();
 
   assert.equal(pkg.name, 'dsh-plugin-message-edit-rewind');
   assert.equal(pkg.exports['.'], './index.mjs');
@@ -123,6 +173,8 @@ test('package.json, cordis.patch.yml, and client.js satisfy real DSH bundle disc
   assert.equal(pkg.dsh?.client?.platform, 'web');
   assert.ok(Array.isArray(pkg.dsh?.client?.inject));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-session-controller'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-context-menu'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-primitives'));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-workspace'));
   assert.equal(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-commands'), false);
@@ -133,10 +185,20 @@ test('package.json, cordis.patch.yml, and client.js satisfy real DSH bundle disc
   assert.match(patchYml, /name:\s*dsh-plugin-message-edit-rewind/);
 
   assert.equal(id, pkg.name);
+  assert.equal(typeof meta, 'function');
+  const css = meta().stylesheets?.['client.css']?.text?.();
+  assert.equal(typeof css, 'string');
+  assert.match(css, /conversation\.chat\.user\.before.*:has\(\[data-dsh-mer-editor\]\)\s*~\s*\*/);
+  assert.match(css, /--dsw-/);
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}/, 'CSS must rely on theme tokens rather than hardcoded hex colors');
+
   assert.equal(typeof mod.apply, 'function');
   assert.ok(Array.isArray(mod.inject));
   assert.ok(mod.inject.includes('configForms'));
+  assert.ok(mod.inject.includes('contextMenus'));
   assert.equal(mod.inject.includes('commandUi'), false);
+  assert.equal(code.includes('conversation.chat.user-actions'), false);
+  assert.equal(code.includes('conversation.input.dock'), false);
   assert.equal(code.includes('localStorage'), false);
   assert.equal(code.includes('settingsScope'), false);
 });
@@ -303,13 +365,11 @@ test('host plugin configures settings({auto:false}), reads live enabled config, 
   const editCmd = registeredCommands.find((c) => c.name === 'edit');
   const invocationBase = { agent: { id: 's1', session: { id: 's1', header: { id: 's1' } } } };
 
-  // /rewind list
   const listRes = await rewindCmd.handler({ ...invocationBase, rawInput: 'list' });
   assert.equal(listRes.kind, 'success');
   assert.match(listRes.text, /#1 \(seq 1\): first msg/);
   assert.match(listRes.text, /#2 \(seq 4\): second msg/);
 
-  // /edit #2 updated prompt -> forks at seq 2 (before turn/start at seq 3) and calls sessionController.prompt
   const editRes = await editCmd.handler({ ...invocationBase, rawInput: '#2 updated prompt' });
   assert.equal(editRes.kind, 'success');
   assert.equal(forkCalls.length, 1);
@@ -320,14 +380,12 @@ test('host plugin configures settings({auto:false}), reads live enabled config, 
   assert.deepEqual(promptCalls[0].req.content, [{ type: 'text', text: 'updated prompt' }]);
   assert.equal(typeof promptCalls[0].req.requestId, 'string');
 
-  // /rewind 1 (first-message boundary) -> creates fresh session in same workspace without fabricated sessionId or cwd
   const firstRewindRes = await rewindCmd.handler({ ...invocationBase, rawInput: '1' });
   assert.equal(firstRewindRes.kind, 'success');
   assert.equal(createCalls.length, 1);
   assert.deepEqual(createCalls[0], { workspaceId: 'ws-main', agentPreset: 'default' });
   assert.equal(promptCalls.length, 1, 'rewind must not submit a prompt');
 
-  // Live disable blocks host commands immediately
   liveEnabled = false;
   const disabledRewind = await rewindCmd.handler({ ...invocationBase, rawInput: '' });
   assert.equal(disabledRewind.kind, 'error');
@@ -338,12 +396,10 @@ test('host plugin configures settings({auto:false}), reads live enabled config, 
   assert.equal(forkCalls.length, 1);
   assert.equal(promptCalls.length, 1);
 
-  // Re-enabling works live without reload
   liveEnabled = true;
   const reenabledList = await rewindCmd.handler({ ...invocationBase, rawInput: 'list' });
   assert.equal(reenabledList.kind, 'success');
 
-  // Subagent refusal
   const subRes = await rewindCmd.handler({
     agent: { id: 'sub1', session: { id: 'sub1', header: { id: 'sub1', origin: 'subagent' } } },
     rawInput: '',
@@ -352,9 +408,11 @@ test('host plugin configures settings({auto:false}), reads live enabled config, 
   assert.match(subRes.text, /subagent/i);
 });
 
-test('web client.js uses configForms + whileServed + Switch, omits commandUi, and edits/rewinds via real session APIs', async () => {
+test('web client.js registers native contextMenus + icons, inline conversation.chat.user.before editor, and Switch setting', async () => {
   const { mod } = loadClientModule();
   const registeredSlots = [];
+  const registeredMenus = [];
+  const notifications = [];
   const whileServedCalls = [];
   const forkSessionCalls = [];
   const sessionCreateCalls = [];
@@ -362,12 +420,22 @@ test('web client.js uses configForms + whileServed + Switch, omits commandUi, an
   const openSessionCalls = [];
   const effects = [];
 
+  let activeLocale = 'zh';
+  let dictionaries = null;
+  let sessionRunning = false;
+  let promptShouldFail = false;
+
   const form = createFakeConfigForm({ status: 'ready', value: { enabled: true }, writable: true });
 
   const ctx = {
     locale: {
-      register: () => () => {},
-      bind: () => (key) => key,
+      register: (_ns, dicts) => {
+        dictionaries = dicts;
+        return () => {};
+      },
+      bind: () => (key) => dictionaries?.[activeLocale]?.[key] ?? key,
+      getSnapshot: () => activeLocale,
+      subscribe: () => () => {},
     },
     configForms: {
       get(ns) {
@@ -379,18 +447,22 @@ test('web client.js uses configForms + whileServed + Switch, omits commandUi, an
         return register(new Set(namespaces));
       },
     },
-    slots: {
-      inject: (_name, factory) => factory(),
-      register(opts, Component) {
-        registeredSlots.push({ opts, Component });
+    slots: registerSlotsHelper(registeredSlots),
+    contextMenus: {
+      register(contribution) {
+        registeredMenus.push(contribution);
         return () => {};
+      },
+      open() {},
+      notify(text, success) {
+        notifications.push({ text, success });
       },
     },
     sessions: {
       list: {
         getSnapshot: () => ({
           byId: {
-            s1: { id: 's1', cwd: '/repo', projectionValues: { agentPreset: 'default' } },
+            s1: { id: 's1', cwd: '/repo', running: sessionRunning, projectionValues: { agentPreset: 'default' } },
           },
         }),
       },
@@ -422,6 +494,7 @@ test('web client.js uses configForms + whileServed + Switch, omits commandUi, an
       session: {
         async prompt(request, signal) {
           promptCalls.push({ request, signal });
+          if (promptShouldFail) return { ok: false, error: { code: 'ERR', message: 'boom' } };
           return { ok: true, value: { accepted: true } };
         },
       },
@@ -438,24 +511,43 @@ test('web client.js uses configForms + whileServed + Switch, omits commandUi, an
   assert.deepEqual(
     registeredSlots.map((s) => s.opts.name),
     [
-      'conversation.chat.user-actions',
-      'conversation.input.dock',
+      'contextMenu.icon',
+      'contextMenu.icon',
+      'conversation.chat.user.before',
       'settings.general.group.interaction.item',
     ],
   );
+  assert.equal(registeredMenus.length, 1);
+  assert.equal(registeredMenus[0].target, 'dsh-user-message');
 
-  const actionsSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user-actions');
-  const dockSlot = registeredSlots.find((s) => s.opts.name === 'conversation.input.dock');
+  const iconSlots = registeredSlots.filter((s) => s.opts.name === 'contextMenu.icon');
+  assert.deepEqual(
+    iconSlots.map((s) => [s.opts.key, s.Component]),
+    [
+      ['message-edit-rewind.edit', FakeEditIcon],
+      ['message-edit-rewind.fork', FakeBranchIcon],
+    ],
+  );
+
+  const editorSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user.before');
   const settingsSlot = registeredSlots.find((s) => s.opts.name === 'settings.general.group.interaction.item');
-  const { controller, preference, fallbackT } = actionsSlot.opts.inject();
+  assert.equal(editorSlot.opts.priority, 1000);
+  assert.equal(editorSlot.opts.select({ kind: 'user', source: { kind: 'user' } }), true);
+  assert.equal(editorSlot.opts.select({ kind: 'steering', source: { kind: 'user' } }), null);
+  assert.equal(editorSlot.opts.select({ kind: 'user', source: { kind: 'user', principal: 'viewer' } }), null);
 
+  const injected = editorSlot.opts.inject();
+  const { controller, preference, fallbackT } = injected;
+
+  const src1 = { kind: 'user' };
+  const src2 = { kind: 'user' };
   const snapshot = makeChatSnapshot([
     {
       key: 'user:m1',
       kind: 'user',
       anchorSeq: 1,
       location: { kind: 'step', turn: { turn: 1, start: { seq: 0 } }, step: { step: 1 } },
-      data: { messageId: 'm1', seq: 1, time: 1000, content: [{ type: 'text', text: 'first prompt' }] },
+      data: { messageId: 'm1', seq: 1, time: 1000, source: src1, content: [{ type: 'text', text: 'first prompt' }] },
     },
     {
       key: 'assistant:a1',
@@ -469,83 +561,110 @@ test('web client.js uses configForms + whileServed + Switch, omits commandUi, an
       kind: 'user',
       anchorSeq: 4,
       location: { kind: 'step', turn: { turn: 2, start: { seq: 3 } }, step: { step: 1 } },
-      data: { messageId: 'm2', seq: 4, time: 2000, content: [{ type: 'text', text: 'second prompt' }] },
-    },
-    {
-      key: 'steering:st1',
-      kind: 'steering',
-      anchorSeq: 5,
-      data: { messageId: 'st1', seq: 5, time: 2100, content: [{ type: 'text', text: 'steer' }] },
+      data: { messageId: 'm2', seq: 4, time: 2000, source: src2, content: [{ type: 'text', text: 'second prompt' }] },
     },
   ]);
-
   const useChat = (selector) => selector(snapshot);
+  controller.rememberSnapshot('s1', snapshot);
 
-  // Steering / non-durable node does not render actions
-  assert.equal(
-    actionsSlot.Component({ sessionId: 's1', messageId: 'st1', useChat, controller, preference, fallbackT }),
-    null,
-  );
-
-  // Real conversation.chat.user-actions receives only { messageId } (+ sessionId, useChat)
-  const actionsTree = actionsSlot.Component({
+  // Idle state renders anchor span, not editor
+  const idleSeat = editorSlot.Component({
+    ...injected,
     sessionId: 's1',
-    messageId: 'm2',
+    source: src2,
     useChat,
-    controller,
-    preference,
-    fallbackT,
+    t: fallbackT,
   });
-  assert.ok(actionsTree);
-  assert.equal(actionsTree.children.length, 2);
+  assert.equal(idleSeat.type, 'span');
+  assert.equal(idleSeat.props['data-dsh-mer-anchor'], '');
 
-  // 1) Click Edit on message #2
-  actionsTree.children[0].props.onClick();
+  // Context menu resolve returns localized zh items with icon keys (no JSX)
+  const zhActions = registeredMenus[0].resolve({ sessionId: 's1', messageId: 'm2' });
+  assert.equal(zhActions.length, 2);
+  assert.equal(zhActions[0].id, 'edit');
+  assert.equal(zhActions[0].label, '编辑消息');
+  assert.deepEqual(zhActions[0].icon, { key: 'message-edit-rewind.edit' });
+  assert.equal(zhActions[1].id, 'fork');
+  assert.equal(zhActions[1].label, '从此消息分叉');
+  assert.deepEqual(zhActions[1].icon, { key: 'message-edit-rewind.fork' });
+
+  // Switch to en and verify localized labels
+  activeLocale = 'en';
+  const enActions = registeredMenus[0].resolve({ sessionId: 's1', messageId: 'm2' });
+  assert.equal(enActions[0].label, 'Edit message');
+  assert.equal(enActions[1].label, 'Fork from here');
+  activeLocale = 'zh';
+
+  // 1) Selecting Edit opens inline editor for m2 only
+  zhActions[0].run();
   const draft2 = controller.getDraft('s1');
-  assert.equal(draft2.mode, 'edit');
   assert.equal(draft2.messageId, 'm2');
   assert.equal(draft2.turnIndex, 2);
   assert.equal(draft2.atSeq, 2);
   assert.equal(draft2.originalText, 'second prompt');
 
-  const dockTree = dockSlot.Component({ sessionId: 's1', useChat, controller, preference, fallbackT });
-  assert.ok(dockTree);
+  const editingSeat2 = editorSlot.Component({
+    ...injected,
+    sessionId: 's1',
+    source: src2,
+    useChat,
+    t: fallbackT,
+  });
+  assert.equal(editingSeat2.type, 'div');
+  assert.equal(editingSeat2.props['data-dsh-mer-editor'], '');
+  assert.equal(editingSeat2.props.role, 'region');
 
+  // m1 still renders idle anchor
+  const idleSeat1 = editorSlot.Component({
+    ...injected,
+    sessionId: 's1',
+    source: src1,
+    useChat,
+    t: fallbackT,
+  });
+  assert.equal(idleSeat1.type, 'span');
+
+  // Whitespace-only draft is rejected with errorCode 'empty-draft' and keeps editor open
+  controller.updateDraft('s1', '   ');
+  const emptyRes = await controller.submitDraft('s1', snapshot);
+  assert.equal(emptyRes.ok, false);
+  assert.equal(emptyRes.code, 'empty-draft');
+  assert.equal(controller.getDraft('s1').errorCode, 'empty-draft');
+
+  // Prompt failure stays in edit mode and preserves draft without navigating away
+  promptShouldFail = true;
   controller.updateDraft('s1', 'edited second prompt');
+  const failRes = await controller.submitDraft('s1', snapshot);
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.code, 'prompt-failed');
+  assert.equal(controller.getDraft('s1').draftText, 'edited second prompt');
+  assert.equal(controller.getDraft('s1').errorCode, 'prompt-failed');
+  assert.equal(openSessionCalls.length, 0);
+
+  // Retry succeeds, opens child session, closes editor
+  promptShouldFail = false;
   const editResult = await controller.submitDraft('s1', snapshot);
   assert.equal(editResult.ok, true);
   assert.equal(editResult.childSessionId, 'child-fork-2');
-  assert.equal(forkSessionCalls.length, 1);
-  assert.deepEqual(forkSessionCalls[0], {
+  assert.equal(controller.getDraft('s1'), null);
+  assert.deepEqual(forkSessionCalls.at(-1), {
     sessionId: 's1',
     onCreated: undefined,
     options: { allowMigration: true, atSeq: 2 },
   });
-  assert.equal(promptCalls.length, 1);
-  assert.equal(promptCalls[0].request.sessionId, 'child-fork-2');
-  assert.equal(promptCalls[0].request.mode, 'queue');
-  assert.deepEqual(promptCalls[0].request.content, [{ type: 'text', text: 'edited second prompt' }]);
-  assert.equal(typeof promptCalls[0].request.requestId, 'string');
+  assert.equal(promptCalls.at(-1).request.sessionId, 'child-fork-2');
+  assert.deepEqual(promptCalls.at(-1).request.content, [{ type: 'text', text: 'edited second prompt' }]);
   assert.deepEqual(openSessionCalls, ['child-fork-2']);
 
-  // 2) Click Rewind on message #2 -> forks and opens WITHOUT sending prompt
-  actionsTree.children[1].props.onClick();
-  const rewindResult = await controller.submitDraft('s1', snapshot);
-  assert.equal(rewindResult.ok, true);
-  assert.equal(forkSessionCalls.length, 2);
-  assert.equal(promptCalls.length, 1, 'rewind must not send a prompt');
+  // 2) Selecting Fork directly forks and opens without sending prompt
+  const promptCountBeforeFork = promptCalls.length;
+  await zhActions[1].run();
+  assert.equal(promptCalls.length, promptCountBeforeFork, 'fork must not send a prompt');
   assert.deepEqual(openSessionCalls, ['child-fork-2', 'child-fork-2']);
 
-  // 3) First-message boundary: Edit message #1 (turn.start.seq === 0 -> atSeq === -1 -> sessions.create)
-  const firstActions = actionsSlot.Component({
-    sessionId: 's1',
-    messageId: 'm1',
-    useChat,
-    controller,
-    preference,
-    fallbackT,
-  });
-  firstActions.children[0].props.onClick();
+  // 3) First-message boundary edit via context menu
+  const m1Actions = registeredMenus[0].resolve({ sessionId: 's1', messageId: 'm1' });
+  m1Actions[0].run();
   assert.equal(controller.getDraft('s1').atSeq, -1);
   controller.updateDraft('s1', 'brand new first prompt');
   const firstEditResult = await controller.submitDraft('s1', snapshot);
@@ -553,14 +672,22 @@ test('web client.js uses configForms + whileServed + Switch, omits commandUi, an
   assert.equal(firstEditResult.forkMethod, 'create');
   assert.equal(sessionCreateCalls.length, 1);
   assert.deepEqual(sessionCreateCalls[0], { workspaceId: 'ws-1', agentPreset: 'default' });
-  assert.equal(promptCalls.length, 2);
-  assert.equal(promptCalls[1].request.sessionId, 'child-first-msg');
-  assert.deepEqual(promptCalls[1].request.content, [{ type: 'text', text: 'brand new first prompt' }]);
   assert.equal(openSessionCalls.at(-1), 'child-first-msg');
 
-  // 4) Settings Switch saves via form.set('enabled', false) and disables actions
-  const settingsTree = settingsSlot.Component({ preference, fallbackT });
+  // 4) Running session notifies with localized error instead of silently failing
+  sessionRunning = true;
+  m1Actions[0].run();
+  assert.equal(controller.getDraft('s1'), null);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].text, '当前对话正在运行，请等待完成后再操作');
+  assert.equal(notifications[0].success, false);
+  sessionRunning = false;
+
+  // 5) Settings Switch saves via form.set('enabled', false) and disables menu + seat immediately
+  const settingsTree = settingsSlot.Component({ preference, controller, t: fallbackT, fallbackT });
   assert.ok(settingsTree);
+  assert.equal(settingsTree.props.className, 'dsh-mer-setting-row');
+  assert.equal(settingsTree.children[0].children.length, 2, 'title and description rendered once each');
   const switchEl = settingsTree.children[1];
   assert.equal(switchEl.type, FakeSwitch);
   assert.equal(switchEl.props.checked, true);
@@ -569,8 +696,9 @@ test('web client.js uses configForms + whileServed + Switch, omits commandUi, an
   switchEl.props.onChange(false);
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(form.setCalls, [{ field: 'enabled', value: false }]);
+  assert.deepEqual(registeredMenus[0].resolve({ sessionId: 's1', messageId: 'm2' }), []);
   assert.equal(
-    actionsSlot.Component({ sessionId: 's1', messageId: 'm2', useChat, controller, preference, fallbackT }),
+    editorSlot.Component({ ...injected, sessionId: 's1', source: src2, useChat, t: fallbackT }),
     null,
   );
 
@@ -592,13 +720,8 @@ test('web client.js falls back to sessions.fork and binding.session.prompt when 
       get: () => form,
       whileServed: (_ns, register) => register(new Set(_ns)),
     },
-    slots: {
-      inject: (_n, f) => f(),
-      register: (opts, Component) => {
-        registeredSlots.push({ opts, Component });
-        return () => {};
-      },
-    },
+    slots: registerSlotsHelper(registeredSlots),
+    contextMenus: { register: () => () => {}, open() {}, notify() {} },
     sessions: {
       list: { getSnapshot: () => ({ byId: { s1: { id: 's1' } } }) },
       async fork(opts) {
@@ -629,25 +752,25 @@ test('web client.js falls back to sessions.fork and binding.session.prompt when 
   };
 
   mod.apply(ctx);
-  const actionsSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user-actions');
-  const { controller } = actionsSlot.opts.inject();
+  const editorSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user.before');
+  const { controller } = editorSlot.opts.inject();
 
   const snapshot = makeChatSnapshot([
     {
       key: 'u1',
       kind: 'user',
       anchorSeq: 1,
-      data: { messageId: 'm1', seq: 1, time: 1000, content: [{ type: 'text', text: 'one' }] },
+      data: { messageId: 'm1', seq: 1, time: 1000, source: { kind: 'user' }, content: [{ type: 'text', text: 'one' }] },
     },
     {
       key: 'u2',
       kind: 'user',
       anchorSeq: 4,
-      data: { messageId: 'm2', seq: 4, time: 2000, content: [{ type: 'text', text: 'two' }] },
+      data: { messageId: 'm2', seq: 4, time: 2000, source: { kind: 'user' }, content: [{ type: 'text', text: 'two' }] },
     },
   ]);
 
-  controller.openDraft('s1', { mode: 'edit', messageId: 'm2', originalText: 'two', draftText: 'two edited' });
+  controller.openDraft('s1', { messageId: 'm2', originalText: 'two', draftText: 'two edited' });
   const res = await controller.submitDraft('s1', snapshot);
 
   assert.equal(res.ok, true);
@@ -666,11 +789,6 @@ test('web client.js falls back to sessions.fork and binding.session.prompt when 
   assert.deepEqual(opened, ['child-fallback']);
 });
 
-/**
- * Fold raw SessionEvents using the same inbox splice semantics as DSH's
- * `dsh-agent-loop/src/inbox.ts` so tests can verify whether a forked child
- * inherits any pending prompt that would replay on open.
- */
 function foldInheritedInbox(events) {
   const queues = { 'next-turn': [], 'next-step': [] };
   for (const ev of events) {
@@ -684,24 +802,6 @@ function foldInheritedInbox(events) {
   return queues;
 }
 
-/**
- * Build a realistic DSH Web E2E session event stream where:
- * - seq 0-2: permission/policy/sandbox setup
- * - seq 3: agent/inbox/spliced inserts original turn-1 prompt
- * - seq 4: turn/start (turn 1)
- * - seq 5: agent/inbox/spliced claims turn-1 prompt
- * - seq 6-7: step/start, developer/message
- * - seq 8: user/message (m1)
- * - seq 9-18: assistant/message & step/end
- * - seq 19: turn/end (turn 1)
- * - seq 20: agent/inbox/spliced inserts original turn-2 prompt
- * - seq 21: turn/start (turn 2)
- * - seq 22: agent/inbox/spliced claims turn-2 prompt
- * - seq 23-24: step/start, developer/message
- * - seq 25: user/message (m2)
- * - seq 26-34: assistant/message & step/end
- * - seq 35: turn/end (turn 2)
- */
 function makeRealE2eEvents() {
   const m1 = { id: 'm1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'original first prompt' }] };
   const m2 = { id: 'm2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'original second prompt' }] };
@@ -733,13 +833,11 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   const turns = extractUserTurns(events);
   assert.equal(turns.length, 2);
 
-  // 1) First message (seq 8, turn/start seq 4, inbox splice seq 3) -> fresh empty session boundary
   const firstBoundary = computeRewindBoundary(events, turns[0].eventIndex);
   assert.equal(firstBoundary.isFirstMessageBoundary, true);
   assert.equal(firstBoundary.boundarySeq, -1);
   assert.equal(firstBoundary.cutExclusive, 0);
 
-  // 2) Second message (seq 25, turn/start seq 21, inbox splice seq 20) -> boundary seq 19 (turn/end), NOT 20
   const secondBoundary = computeRewindBoundary(events, turns[1].eventIndex);
   assert.equal(secondBoundary.isFirstMessageBoundary, false);
   assert.equal(secondBoundary.boundarySeq, 19);
@@ -747,9 +845,8 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   assert.deepEqual(foldInheritedInbox(inheritedForSecond)['next-turn'], []);
   assert.deepEqual(foldInheritedInbox(inheritedForSecond)['next-step'], []);
 
-  // 3) Standalone event between agent/inbox/spliced and turn/start must still cut BEFORE inbox splice
   const eventsWithGap = [
-    ...events.slice(0, 12), // through seq 20 agent/inbox/spliced (insert m2)
+    ...events.slice(0, 12),
     { seq: 21, type: 'model/selection', data: { model: 'deepseek-chat' } },
     { seq: 22, type: 'turn/start', data: { turn: 2 } },
     { seq: 23, type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
@@ -759,7 +856,6 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   const gapBoundary = computeRewindBoundary(eventsWithGap, gapTurns[1].eventIndex);
   assert.equal(gapBoundary.boundarySeq, 19);
 
-  // 4) End-to-end host /edit and /rewind verification with simulated child inbox admission
   const registeredCommands = [];
   const children = new Map();
   let nextChildNum = 1;
@@ -800,7 +896,6 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
         const sessionId = `child-fork-${nextChildNum++}`;
         const inheritedEvents = events.filter((e) => e.seq <= req.atSeq);
         const inheritedInbox = foldInheritedInbox(inheritedEvents);
-        // Any pending inbox item inherited at fork time would be admitted first when child opens!
         const admittedPrompts = inheritedInbox['next-turn'].map((m) => m.content[0].text);
         children.set(sessionId, {
           method: 'fork',
@@ -833,7 +928,6 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   const editCmd = registeredCommands.find((c) => c.name === 'edit');
   const inv = { agent: { id: 's-e2e', session: { id: 's-e2e', header: { id: 's-e2e' } } } };
 
-  // First message /edit -> fresh empty session, edited prompt is first & only admitted prompt
   const editFirst = await editCmd.handler({ ...inv, rawInput: '#1 edited first prompt' });
   assert.equal(editFirst.kind, 'success');
   const c1 = children.get('child-create-1');
@@ -842,7 +936,6 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   assert.equal(c1.inheritedEvents.length, 0);
   assert.deepEqual(c1.admittedPrompts, ['edited first prompt']);
 
-  // First message /rewind -> fresh empty session, zero replay
   const rewindFirst = await rewindCmd.handler({ ...inv, rawInput: '1' });
   assert.equal(rewindFirst.kind, 'success');
   const c2 = children.get('child-create-2');
@@ -851,7 +944,6 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   assert.equal(c2.inheritedEvents.length, 0);
   assert.deepEqual(c2.admittedPrompts, []);
 
-  // Second message /edit -> forks at seq 19 (not 20), keeps turn 1 only, edited prompt is first & only admitted prompt for new turn 2
   const editSecond = await editCmd.handler({ ...inv, rawInput: '#2 edited second prompt' });
   assert.equal(editSecond.kind, 'success');
   const c3 = children.get('child-fork-3');
@@ -861,7 +953,6 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   assert.equal(c3.inheritedEvents.some((e) => e.seq >= 20), false);
   assert.deepEqual(c3.admittedPrompts, ['edited second prompt']);
 
-  // Second message /rewind -> forks at seq 19, zero inherited inbox, zero replay
   const rewindSecond = await rewindCmd.handler({ ...inv, rawInput: '2' });
   assert.equal(rewindSecond.kind, 'success');
   const c4 = children.get('child-fork-4');
@@ -870,16 +961,16 @@ test('regression: host computeRewindBoundary and /edit /rewind exclude agent/inb
   assert.deepEqual(c4.admittedPrompts, []);
 });
 
-test('regression: web client.js inspects binding.eventSource for safe boundaries on 1st and 2nd message edit/rewind without replaying inbox', async () => {
+test('regression: web client.js inspects binding.eventSource for safe boundaries on 1st and 2nd message edit/fork without replaying inbox', async () => {
   const { mod } = loadClientModule();
   const events = makeRealE2eEvents();
   const registeredSlots = [];
+  const registeredMenus = [];
   const children = new Map();
   const opened = [];
   let nextChildNum = 1;
 
   const form = createFakeConfigForm({ status: 'ready', value: { enabled: true }, writable: true });
-
   const eventEntries = events.map((event) => ({ type: 'event', event }));
 
   const ctx = {
@@ -888,12 +979,14 @@ test('regression: web client.js inspects binding.eventSource for safe boundaries
       get: () => form,
       whileServed: (_ns, register) => register(new Set(_ns)),
     },
-    slots: {
-      inject: (_n, f) => f(),
-      register: (opts, Component) => {
-        registeredSlots.push({ opts, Component });
+    slots: registerSlotsHelper(registeredSlots),
+    contextMenus: {
+      register: (c) => {
+        registeredMenus.push(c);
         return () => {};
       },
+      open() {},
+      notify() {},
     },
     sessions: {
       list: {
@@ -968,18 +1061,16 @@ test('regression: web client.js inspects binding.eventSource for safe boundaries
   };
 
   mod.apply(ctx);
-  const actionsSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user-actions');
-  const { controller, preference, fallbackT } = actionsSlot.opts.inject();
+  const editorSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user.before');
+  const { controller } = editorSlot.opts.inject();
 
-  // Real useChat snapshot matching the E2E event timeline:
-  // m1 at seq 8 (turn 1 started at seq 4), m2 at seq 25 (turn 2 started at seq 21).
   const snapshot = makeChatSnapshot([
     {
       key: 'user:m1',
       kind: 'user',
       anchorSeq: 8,
       location: { kind: 'step', turn: { turn: 1, start: { seq: 4 } }, step: { step: 1 } },
-      data: { messageId: 'm1', seq: 8, time: 1000, content: [{ type: 'text', text: 'original first prompt' }] },
+      data: { messageId: 'm1', seq: 8, time: 1000, source: { kind: 'user' }, content: [{ type: 'text', text: 'original first prompt' }] },
     },
     {
       key: 'assistant:a1',
@@ -993,7 +1084,7 @@ test('regression: web client.js inspects binding.eventSource for safe boundaries
       kind: 'user',
       anchorSeq: 25,
       location: { kind: 'step', turn: { turn: 2, start: { seq: 21 } }, step: { step: 1 } },
-      data: { messageId: 'm2', seq: 25, time: 2000, content: [{ type: 'text', text: 'original second prompt' }] },
+      data: { messageId: 'm2', seq: 25, time: 2000, source: { kind: 'user' }, content: [{ type: 'text', text: 'original second prompt' }] },
     },
     {
       key: 'assistant:a2',
@@ -1003,11 +1094,10 @@ test('regression: web client.js inspects binding.eventSource for safe boundaries
       data: { seq: 30, blocks: [{ kind: 'text', text: 'reply 2' }] },
     },
   ]);
-  const useChat = (selector) => selector(snapshot);
+  controller.rememberSnapshot('s-web', snapshot);
 
-  // 1) First message Edit: must NOT fork at turnStart-1=3; must create empty session & run edited prompt once
-  const m1Actions = actionsSlot.Component({ sessionId: 's-web', messageId: 'm1', useChat, controller, preference, fallbackT });
-  m1Actions.children[0].props.onClick();
+  const m1Actions = registeredMenus[0].resolve({ sessionId: 's-web', messageId: 'm1' });
+  m1Actions[0].run();
   assert.equal(controller.getDraft('s-web').atSeq, -1);
   controller.updateDraft('s-web', 'edited first prompt');
   const res1Edit = await controller.submitDraft('s-web', snapshot);
@@ -1018,18 +1108,15 @@ test('regression: web client.js inspects binding.eventSource for safe boundaries
   assert.equal(wc1.inheritedEvents.length, 0);
   assert.deepEqual(wc1.admittedPrompts, ['edited first prompt']);
 
-  // 2) First message Rewind: creates empty session, zero replay
-  m1Actions.children[1].props.onClick();
-  const res1Rewind = await controller.submitDraft('s-web', snapshot);
-  assert.equal(res1Rewind.ok, true);
-  assert.equal(res1Rewind.forkMethod, 'create');
-  const wc2 = children.get(res1Rewind.childSessionId);
+  await m1Actions[1].run();
+  const wc2Id = opened.at(-1);
+  const wc2 = children.get(wc2Id);
+  assert.equal(wc2.method, 'create');
   assert.equal(wc2.inheritedEvents.length, 0);
   assert.deepEqual(wc2.admittedPrompts, []);
 
-  // 3) Second message Edit: must NOT fork at turnStart-1=20 (agent/inbox/spliced); must fork at seq 19
-  const m2Actions = actionsSlot.Component({ sessionId: 's-web', messageId: 'm2', useChat, controller, preference, fallbackT });
-  m2Actions.children[0].props.onClick();
+  const m2Actions = registeredMenus[0].resolve({ sessionId: 's-web', messageId: 'm2' });
+  m2Actions[0].run();
   assert.equal(controller.getDraft('s-web').atSeq, 19);
   controller.updateDraft('s-web', 'edited second prompt');
   const res2Edit = await controller.submitDraft('s-web', snapshot);
@@ -1041,19 +1128,17 @@ test('regression: web client.js inspects binding.eventSource for safe boundaries
   assert.equal(wc3.inheritedEvents.some((e) => e.seq >= 20), false);
   assert.deepEqual(wc3.admittedPrompts, ['edited second prompt']);
 
-  // 4) Second message Rewind: forks at seq 19, zero inherited inbox, zero replay
-  m2Actions.children[1].props.onClick();
-  const res2Rewind = await controller.submitDraft('s-web', snapshot);
-  assert.equal(res2Rewind.ok, true);
-  assert.equal(res2Rewind.atSeq, 19);
-  const wc4 = children.get(res2Rewind.childSessionId);
+  await m2Actions[1].run();
+  const wc4Id = opened.at(-1);
+  const wc4 = children.get(wc4Id);
+  assert.equal(wc4.method, 'fork');
   assert.deepEqual(wc4.options, { allowMigration: true, atSeq: 19 });
   assert.deepEqual(wc4.admittedPrompts, []);
 
   assert.deepEqual(opened, [
     res1Edit.childSessionId,
-    res1Rewind.childSessionId,
+    wc2Id,
     res2Edit.childSessionId,
-    res2Rewind.childSessionId,
+    wc4Id,
   ]);
 });

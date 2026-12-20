@@ -1,14 +1,13 @@
 # message-edit-rewind
 
-DSH Web Host + Client plugin bundle (`plugins/message-edit-rewind`) for editing or rewinding any durable user message into a forked session.
+DSH Web Host + Client plugin bundle (`plugins/message-edit-rewind`) for editing or forking from a durable user message.
 
 ## Web Client Features (`./client`)
 
-- **Inline Edit / Rewind actions**: Registers in `conversation.chat.user-actions` (receiving `{ messageId }` plus session-scoped `sessionId` and `useChat`), resolves durable `node.kind === 'user'` messages from `ChatNodeStore` (`snapshot.nodes` + `snapshot.order`), and computes the inclusive `atSeq` boundary before the target user turn.
-- **Draft Editor Dock**: Registers in `conversation.input.dock`:
-  - **Edit**: forks before the target message via `ctx.uiWorkspace.forkSession` / `ctx.sessions.fork` with a non-negative `atSeq` (or creates a fresh session in the same workspace via `ctx.sessions.create` for the first-message boundary), sends the edited text via `ctx.remote.session.prompt` (or `ctx.sessions.binding(childId).session.prompt`), and opens the child via `ctx.uiWorkspace.openSession`.
-  - **Rewind**: forks before the target message (or creates a fresh session for the first-message boundary) and opens the child via `ctx.uiWorkspace.openSession` without sending.
-- **Settings Toggle**: Uses `ctx.configForms.get('message-edit-rewind')` with `ctx.configForms.whileServed(['message-edit-rewind'], ...)` to register a **Message Edit & Rewind** `Switch` row (from `@deepseek-ai/dsh-client-ui-primitives/client`) in `settings.general.group.interaction.item`, saving changes via `form.set('enabled', next)`.
+- **Native message menu**: Registers a `contextMenus` provider for durable user messages. Right-click or ContextMenu / Shift+F10 opens the native DSH menu with localized **Edit message** and **Fork from here** actions and official icons. No extra buttons are added to the message row.
+- **Inline editor**: Registers in `conversation.chat.user.before` so editing replaces the target bubble in place and restores it on cancel. Enter sends, Shift+Enter inserts a newline, Escape cancels, and IME composition is respected. Sending keeps the draft and shows a localized error if the operation fails.
+- **Session behavior**: Edit forks before the target turn, sends the edited text, and opens the child session. Fork creates and opens the child without sending a prompt. The first-message boundary creates a fresh session in the same workspace.
+- **Settings Toggle**: Uses `ctx.configForms.get('message-edit-rewind')` with `ctx.configForms.whileServed(['message-edit-rewind'], ...)` to register a native `Switch` row in `settings.general.group.interaction.item`, saving changes via `form.set('enabled', next)`.
 
 ## Host Features (`.`)
 
