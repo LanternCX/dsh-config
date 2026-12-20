@@ -7,49 +7,52 @@ window.__ModuleLoader__.load({
 
     const React = require('react');
     const { createSnapshotStore } = require('@deepseek-ai/dsh-client-store');
-    const { Button, Switch, Toast } = require('@deepseek-ai/dsh-client-ui-primitives/client');
+    const {
+      Switch,
+      Toast,
+      IconWarningOutlineRegular,
+    } = require('@deepseek-ai/dsh-client-ui-primitives/client');
 
     const SETTINGS_NAMESPACE = 'task-completion-notify';
     const LOCALE_NAMESPACE = 'settings.taskCompletionNotify';
     const MAX_DEDUPE_ENTRIES = 200;
     const TOAST_HOLD_MS = 4000;
+    const ERROR_TOAST_HOLD_MS = 4000;
     const COMPLETION_WAIT_MS = 3000;
     const MAX_TITLE_CHARS = 80;
     const SKIPPED_ORIGINS = new Set(['side', 'subagent', 'child', 'background', 'internal', 'cron', 'system']);
 
     const en = {
-      'web.title': 'Task completion notification (Web)',
-      'web.description': 'Show an in-page toast when an ordinary root task completes.',
-      'browser.title': 'Browser desktop notification',
-      'browser.description': 'Also send a browser notification when permission is granted.',
-      'browser.requestPermission': 'Allow notifications',
-      'browser.permissionGranted': 'Permission granted',
-      'browser.permissionDenied': 'Blocked by browser settings',
-      'browser.unsupported': 'Not supported in this browser',
-      'os.title': 'Host OS notification',
-      'os.description': 'Send a native desktop notification from the DSH Host (macOS / Linux).',
+      'web.title': 'Task completion',
+      'web.description': 'Show an in-page notification when a task finishes.',
+      'browser.title': 'Browser notifications',
+      'browser.description': 'Send a browser notification when a task finishes.',
+      'browser.permissionDenied': 'Blocked by browser settings. Allow notifications in your browser site settings.',
+      'browser.unsupported': 'Not supported in this browser.',
+      'browser.requiresWeb': 'Turn on Task completion first.',
+      'os.title': 'System notifications',
+      'os.description': 'Send a desktop notification when a task finishes.',
       'toast.completed': 'Task completed: {title}',
       'toast.completedFallback': 'Task completed',
-      'toast.saved': 'Notification preference saved',
-      'toast.failed': 'Could not save notification preference',
-      'browser.body': 'Your task has completed.',
+      'toast.view': 'View',
+      'toast.failed': 'Could not save notification preference. Please try again.',
+      'browser.body': 'Your task has finished.',
     };
 
     const zh = {
-      'web.title': '任务完成提示（Web）',
-      'web.description': '当普通主会话任务正常完成时，在页面顶部显示完成提示。',
-      'browser.title': '浏览器桌面通知',
-      'browser.description': '在已授予浏览器通知权限时，同时发送系统通知。',
-      'browser.requestPermission': '请求通知权限',
-      'browser.permissionGranted': '已授权',
-      'browser.permissionDenied': '已被浏览器阻止',
-      'browser.unsupported': '当前浏览器不支持通知',
-      'os.title': 'Host 系统通知',
-      'os.description': '由 DSH Host 通过系统通知发送桌面提醒（macOS / Linux）。',
+      'web.title': '任务完成提示',
+      'web.description': '任务完成时，在页面顶部显示提示。',
+      'browser.title': '浏览器通知',
+      'browser.description': '任务完成时发送浏览器桌面通知。',
+      'browser.permissionDenied': '通知权限已被阻止，请在浏览器站点设置中重新允许。',
+      'browser.unsupported': '当前浏览器不支持桌面通知。',
+      'browser.requiresWeb': '请先开启“任务完成提示”。',
+      'os.title': '系统通知',
+      'os.description': '任务完成时发送系统桌面通知。',
       'toast.completed': '任务已完成：{title}',
       'toast.completedFallback': '任务已完成',
-      'toast.saved': '通知设置已保存',
-      'toast.failed': '无法保存通知设置',
+      'toast.view': '查看',
+      'toast.failed': '通知设置保存失败，请重试。',
       'browser.body': '当前任务已完成。',
     };
 
@@ -59,8 +62,8 @@ window.__ModuleLoader__.load({
       text: 'dsh-tcn-text',
       title: 'dsh-tcn-title',
       description: 'dsh-tcn-description',
-      controls: 'dsh-tcn-controls',
-      status: 'dsh-tcn-status',
+      caption: 'dsh-tcn-caption',
+      control: 'dsh-tcn-control',
     };
 
     function cleanText(value, max) {
@@ -192,6 +195,7 @@ window.__ModuleLoader__.load({
           text: null,
           tone: 'success',
           holdMs: TOAST_HOLD_MS,
+          sessionId: null,
           sequence: 0,
         });
         this.mutationState = createSnapshotStore({
@@ -434,8 +438,8 @@ window.__ModuleLoader__.load({
           ? this.t('toast.completed', { title })
           : this.t('toast.completedFallback');
 
-        this.showToast(toastText, 'success', TOAST_HOLD_MS);
-        this.maybeShowBrowserNotification(title || this.t('toast.completedFallback'));
+        this.showToast(toastText, 'success', TOAST_HOLD_MS, sessionId);
+        this.maybeShowBrowserNotification(title || this.t('toast.completedFallback'), sessionId);
         return 'handled';
       }
 
@@ -543,11 +547,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      showToast(text, tone = 'success', holdMs = TOAST_HOLD_MS) {
+      showToast(text, tone = 'success', holdMs = TOAST_HOLD_MS, sessionId = null) {
         this.noticeState.update((draft) => {
           draft.text = text;
           draft.tone = tone;
           draft.holdMs = holdMs;
+          draft.sessionId = sessionId;
           draft.sequence += 1;
         });
       }
@@ -555,15 +560,61 @@ window.__ModuleLoader__.load({
       dismissNotice() {
         this.noticeState.update((draft) => {
           draft.text = null;
+          draft.sessionId = null;
         });
       }
 
-      maybeShowBrowserNotification(title) {
+      resolveWorkspace() {
+        if (typeof this.ctx?.get === 'function') {
+          try {
+            const ws = this.ctx.get('uiWorkspace');
+            if (ws) return ws;
+          } catch {
+            // Fall through to direct property access.
+          }
+        }
+        return this.ctx?.uiWorkspace;
+      }
+
+      canOpenSession() {
+        return typeof this.resolveWorkspace()?.openSession === 'function';
+      }
+
+      openSession(sessionId) {
+        if (!sessionId) return false;
+        const workspace = this.resolveWorkspace();
+        if (typeof workspace?.openSession !== 'function') return false;
+        try {
+          workspace.openSession(sessionId);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      maybeShowBrowserNotification(title, sessionId = null) {
         if (!this.isBrowserNotificationEnabled()) return false;
         const NotificationApi = getNotificationApi();
         if (!NotificationApi || NotificationApi.permission !== 'granted') return false;
         try {
-          new NotificationApi(title, { body: this.t('browser.body') });
+          const notification = new NotificationApi(title, { body: this.t('browser.body') });
+          if (notification && typeof notification === 'object') {
+            notification.onclick = () => {
+              try {
+                globalThis.window?.focus?.();
+              } catch {
+                // Ignore window focus failures in restricted contexts.
+              }
+              if (sessionId) {
+                this.openSession(sessionId);
+              }
+              try {
+                notification.close?.();
+              } catch {
+                // Ignore notification close failures.
+              }
+            };
+          }
           return true;
         } catch {
           return false;
@@ -580,11 +631,9 @@ window.__ModuleLoader__.load({
           accepted = false;
         }
         this.mutationState.update((draft) => { draft.busy = false; });
-        this.showToast(
-          this.t(accepted ? 'toast.saved' : 'toast.failed'),
-          accepted ? 'success' : undefined,
-          3000,
-        );
+        if (!accepted) {
+          this.showToast(this.t('toast.failed'), 'error', ERROR_TOAST_HOLD_MS, null);
+        }
         return accepted;
       }
 
@@ -612,9 +661,27 @@ window.__ModuleLoader__.load({
       const settings = useSettings((value) => value);
       const busy = useMutation((value) => value.busy);
       const [permission, setPermission] = React.useState(() => getBrowserPermission());
+      const [requestingPermission, setRequestingPermission] = React.useState(false);
 
       React.useEffect(() => {
-        setPermission(getBrowserPermission());
+        const refreshPermission = () => {
+          setPermission(getBrowserPermission());
+        };
+        refreshPermission();
+        if (typeof globalThis.document?.addEventListener === 'function') {
+          globalThis.document.addEventListener('visibilitychange', refreshPermission);
+        }
+        if (typeof globalThis.window?.addEventListener === 'function') {
+          globalThis.window.addEventListener('focus', refreshPermission);
+        }
+        return () => {
+          if (typeof globalThis.document?.removeEventListener === 'function') {
+            globalThis.document.removeEventListener('visibilitychange', refreshPermission);
+          }
+          if (typeof globalThis.window?.removeEventListener === 'function') {
+            globalThis.window.removeEventListener('focus', refreshPermission);
+          }
+        };
       }, []);
 
       const disabled = busy || settings.status !== 'ready' || !settings.writable;
@@ -626,20 +693,20 @@ window.__ModuleLoader__.load({
         void setField('webEnabled', next);
       }, [setField]);
 
-      const onRequestPermission = React.useCallback(() => {
-        void requestBrowserPermission().then((nextPermission) => {
-          setPermission(nextPermission);
-        });
-      }, [requestBrowserPermission]);
-
       const onToggleBrowser = React.useCallback((next) => {
         if (next && permission === 'default') {
-          void requestBrowserPermission().then((nextPermission) => {
-            setPermission(nextPermission);
-            if (nextPermission === 'granted') {
-              void setField('browserNotification', true);
-            }
-          });
+          setRequestingPermission(true);
+          void requestBrowserPermission()
+            .then((nextPermission) => {
+              setPermission(nextPermission);
+              if (nextPermission === 'granted') {
+                return setField('browserNotification', true);
+              }
+              return false;
+            })
+            .finally(() => {
+              setRequestingPermission(false);
+            });
           return;
         }
         void setField('browserNotification', next);
@@ -649,20 +716,16 @@ window.__ModuleLoader__.load({
         void setField('osEnabled', next);
       }, [setField]);
 
-      let permissionControl = null;
-      if (permission === 'unsupported') {
-        permissionControl = React.createElement('span', { className: CSS.status }, t('browser.unsupported'));
-      } else if (permission === 'denied') {
-        permissionControl = React.createElement('span', { className: CSS.status }, t('browser.permissionDenied'));
-      } else if (permission === 'default') {
-        permissionControl = React.createElement(
-          Button,
-          { variant: 'outline', size: 'sm', disabled: busy, onClick: onRequestPermission },
-          t('browser.requestPermission'),
-        );
-      } else if (permission === 'granted') {
-        permissionControl = React.createElement('span', { className: CSS.status }, t('browser.permissionGranted'));
-      }
+      const browserUnavailable = permission === 'unsupported' || permission === 'denied';
+      const browserCaption =
+        permission === 'denied'
+          ? t('browser.permissionDenied')
+          : permission === 'unsupported'
+            ? t('browser.unsupported')
+            : null;
+      const browserSwitchTitle =
+        browserCaption || (!webEnabled ? t('browser.requiresWeb') : undefined);
+      const browserChecked = browserNotification === true && permission === 'granted';
 
       return React.createElement(
         'div',
@@ -676,12 +739,16 @@ window.__ModuleLoader__.load({
             React.createElement('div', { className: CSS.title }, t('web.title')),
             React.createElement('div', { className: CSS.description }, t('web.description')),
           ),
-          React.createElement(Switch, {
-            checked: webEnabled === true,
-            label: t('web.title'),
-            disabled,
-            onChange: onToggleWeb,
-          }),
+          React.createElement(
+            'div',
+            { className: CSS.control },
+            React.createElement(Switch, {
+              checked: webEnabled === true,
+              label: t('web.title'),
+              disabled,
+              onChange: onToggleWeb,
+            }),
+          ),
         ),
         React.createElement(
           'div',
@@ -691,15 +758,18 @@ window.__ModuleLoader__.load({
             { className: CSS.text },
             React.createElement('div', { className: CSS.title }, t('browser.title')),
             React.createElement('div', { className: CSS.description }, t('browser.description')),
+            browserCaption
+              ? React.createElement('div', { className: CSS.caption }, browserCaption)
+              : null,
           ),
           React.createElement(
             'div',
-            { className: CSS.controls },
-            permissionControl,
+            { className: CSS.control },
             React.createElement(Switch, {
-              checked: browserNotification === true,
+              checked: browserChecked,
               label: t('browser.title'),
-              disabled: disabled || !webEnabled || permission === 'unsupported' || permission === 'denied',
+              title: browserSwitchTitle,
+              disabled: disabled || requestingPermission || !webEnabled || browserUnavailable,
               onChange: onToggleBrowser,
             }),
           ),
@@ -713,26 +783,55 @@ window.__ModuleLoader__.load({
             React.createElement('div', { className: CSS.title }, t('os.title')),
             React.createElement('div', { className: CSS.description }, t('os.description')),
           ),
-          React.createElement(Switch, {
-            checked: osEnabled === true,
-            label: t('os.title'),
-            disabled,
-            onChange: onToggleOs,
-          }),
+          React.createElement(
+            'div',
+            { className: CSS.control },
+            React.createElement(Switch, {
+              checked: osEnabled === true,
+              label: t('os.title'),
+              disabled,
+              onChange: onToggleOs,
+            }),
+          ),
         ),
       );
     }
 
-    function TaskCompletionToast({ useNotice, dismiss }) {
+    function TaskCompletionToast({ useNotice, dismiss, openSession, canOpenSession, t }) {
       const notice = useNotice((value) => value);
       if (!notice || !notice.text) return null;
-      return React.createElement(Toast, {
+
+      const actions =
+        notice.sessionId && typeof canOpenSession === 'function' && canOpenSession()
+          ? [
+              {
+                label: t('toast.view'),
+                prefix: ' ',
+                onClick: () => {
+                  dismiss();
+                  if (typeof openSession === 'function') {
+                    openSession(notice.sessionId);
+                  }
+                },
+              },
+            ]
+          : undefined;
+
+      const toastProps = {
         key: notice.sequence,
         text: notice.text,
         holdMs: notice.holdMs,
         onDone: dismiss,
-        ...(notice.tone === 'success' ? { tone: 'success' } : {}),
-      });
+      };
+      if (notice.tone === 'success') {
+        toastProps.tone = 'success';
+      } else if (IconWarningOutlineRegular) {
+        toastProps.icon = React.createElement(IconWarningOutlineRegular);
+      }
+      if (actions) {
+        toastProps.actions = actions;
+      }
+      return React.createElement(Toast, toastProps);
     }
 
     const inject = ['slots', 'locale', 'configForms', 'sessions', 'uiSession', 'uiSession.sessionStatus'];
@@ -771,6 +870,8 @@ window.__ModuleLoader__.load({
       const toastFace = () => ({
         hooks: { notice: controller.noticeState },
         dismiss: () => controller.dismissNotice(),
+        openSession: (sessionId) => controller.openSession(sessionId),
+        canOpenSession: () => controller.canOpenSession(),
       });
 
       ctx.effect(() =>
@@ -806,13 +907,14 @@ window.__ModuleLoader__.load({
       'client.css': {
         text: () =>
           `.dsh-tcn-group{display:flex;flex-direction:column}` +
-          `.dsh-tcn-row{border-bottom:.5px solid var(--dsw-alias-border-l2);justify-content:space-between;align-items:center;gap:24px;padding:16px 0;display:flex}` +
+          `.dsh-tcn-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}` +
           `.dsh-tcn-row:last-child{border-bottom:none}` +
-          `.dsh-tcn-text{min-width:0;flex:1}` +
-          `.dsh-tcn-title{font-size:14px;line-height:20px}` +
-          `.dsh-tcn-description{color:var(--dsw-alias-label-secondary);margin-top:4px;font-size:12px;line-height:18px}` +
-          `.dsh-tcn-controls{display:flex;align-items:center;gap:12px;flex-shrink:0}` +
-          `.dsh-tcn-status{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;white-space:nowrap}`,
+          `.dsh-tcn-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;padding-right:48px}` +
+          `@media (max-width:767px){.dsh-tcn-text{padding-right:16px}}` +
+          `.dsh-tcn-title{font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary)}` +
+          `.dsh-tcn-description{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-tertiary)}` +
+          `.dsh-tcn-caption{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-caption,var(--dsw-alias-label-tertiary))}` +
+          `.dsh-tcn-control{flex:none;display:inline-flex;align-items:center}`,
       },
     },
   }),

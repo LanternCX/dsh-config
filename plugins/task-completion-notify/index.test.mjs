@@ -77,7 +77,7 @@ function turnEndEntry(kind = 'completed', { seq = 1, turn = 1, extraData = {}, e
 }
 
 // --- Load real client.js through window.__ModuleLoader__.load ---
-function loadClientBundle({ NotificationMock } = {}) {
+function loadClientBundle({ NotificationMock, onWindowFocus } = {}) {
   const clientCode = readFileSync(resolve(PLUGIN_DIR, 'client.js'), 'utf8');
   const registrations = [];
 
@@ -87,6 +87,9 @@ function loadClientBundle({ NotificationMock } = {}) {
         load(registration) {
           registrations.push(registration);
         },
+      },
+      focus() {
+        onWindowFocus?.();
       },
     },
     Notification: NotificationMock,
@@ -122,6 +125,7 @@ function loadClientBundle({ NotificationMock } = {}) {
     Button: function Button(props) { return props; },
     Switch: function Switch(props) { return props; },
     Toast: function Toast(props) { return props; },
+    IconWarningOutlineRegular: function IconWarningOutlineRegular(props) { return props; },
   };
   const fakeStore = {
     createSnapshotStore: createMockSnapshotStore,
@@ -157,6 +161,7 @@ function createClientHarness({
   served = true,
   writable = true,
   formSetResult = true,
+  formSetThrows = false,
   syncedConfig = {},
   initialStatus = new Map(),
   initialList = { ids: [], byId: {}, phase: 'ready' },
@@ -165,8 +170,15 @@ function createClientHarness({
   retainReadyAsync = false,
   subagentAddresses = new Map(),
   NotificationMock = undefined,
+  includeUiWorkspace = true,
+  activeLocale = 'en',
 } = {}) {
-  const { registration, exports: clientMod, primitives, sandbox } = loadClientBundle({ NotificationMock });
+  let windowFocusCalls = 0;
+  const openSessionCalls = [];
+  const { registration, exports: clientMod, primitives, sandbox } = loadClientBundle({
+    NotificationMock,
+    onWindowFocus: () => { windowFocusCalls += 1; },
+  });
 
   const statusStore = createMockSnapshotStore(initialStatus);
   const listStore = createMockSnapshotStore(initialList);
@@ -186,12 +198,14 @@ function createClientHarness({
   const releaseCalls = [];
   const activeRetentions = new Map();
   let isServed = served;
+  let currentLocale = activeLocale;
 
   const form = {
     getSnapshot: () => formStore.getSnapshot(),
     subscribe: (fn) => formStore.subscribe(fn),
     async set(field, value) {
       formSetCalls.push({ field, value });
+      if (formSetThrows) throw new Error('Simulated save failure');
       if (formSetResult === false) return false;
       formStore.update((draft) => {
         draft.status = 'ready';
@@ -227,7 +241,7 @@ function createClientHarness({
       },
       bind(ns) {
         return (key, params) => {
-          const dict = localeRegistry.get(ns)?.en || {};
+          const dict = localeRegistry.get(ns)?.[currentLocale] || localeRegistry.get(ns)?.en || {};
           let text = dict[key] ?? key;
           if (params) {
             for (const [k, v] of Object.entries(params)) {
@@ -314,6 +328,22 @@ function createClientHarness({
     uiSession: {
       sessionStatus: sessionStatusService,
     },
+    ...(includeUiWorkspace
+      ? {
+          uiWorkspace: {
+            openSession(sessionId) {
+              openSessionCalls.push(sessionId);
+            },
+          },
+          get(name) {
+            return name === 'uiWorkspace' ? ctx.uiWorkspace : undefined;
+          },
+        }
+      : {
+          get() {
+            return undefined;
+          },
+        }),
   };
 
   clientMod.apply(ctx, syncedConfig);
@@ -337,6 +367,11 @@ function createClientHarness({
     slotRegistrations,
     localeRegistry,
     bindings,
+    openSessionCalls,
+    getWindowFocusCalls: () => windowFocusCalls,
+    setLocale(next) {
+      currentLocale = next;
+    },
     getToastSlot,
     getSettingsSlot,
     getNotice,
@@ -1060,7 +1095,7 @@ test('Web settings via configForms.whileServed render official Switch rows, enab
   h.setServed(true);
   assert.ok(h.getSettingsSlot(), 'settings slot should remount when served again');
 
-  // Verify official Switch + Button primitives contract
+  // Verify official Switch primitives contract (3 single switches, no redundant permission button)
   const settingsSlot = h.getSettingsSlot();
   const settingsFace = settingsSlot.options.inject();
   const renderedRows = settingsSlot.Component({
@@ -1073,16 +1108,14 @@ test('Web settings via configForms.whileServed render official Switch rows, enab
   const switches = collectElements(renderedRows, (el) => el.type === h.primitives.Switch);
   assert.equal(switches.length, 3, 'Should render 3 Switch controls for webEnabled, browserNotification, osEnabled');
   assert.equal(switches[0].props.checked, false);
-  assert.equal(switches[1].props.checked, true);
+  assert.equal(switches[1].props.checked, false, 'Browser switch appears unchecked until browser permission is granted');
   assert.equal(switches[2].props.checked, true);
   for (const sw of switches) {
     assert.equal(typeof sw.props.label, 'string');
     assert.equal(typeof sw.props.onChange, 'function');
   }
   const buttons = collectElements(renderedRows, (el) => el.type === h.primitives.Button);
-  assert.equal(buttons.length, 1);
-  assert.equal(buttons[0].props.variant, 'outline');
-  assert.equal(buttons[0].props.size, 'sm');
+  assert.equal(buttons.length, 0, 'Must not render a redundant Allow notifications button');
 
   // Permission must NEVER be requested automatically on mount
   assert.equal(requestPermissionCalls, 0);
@@ -1149,6 +1182,204 @@ test('Web settings via configForms.whileServed render official Switch rows, enab
     browserNotification: false,
     osEnabled: false,
   });
+
+  h.dispose();
+});
+
+test('Web settings: silent save on success, error toast on failure, and single-Switch browser permission flow', async () => {
+  // 1) Silent save on success
+  let permissionOutcome = 'denied';
+  let requestCalls = 0;
+  class PermissionMock {
+    static permission = 'default';
+    static async requestPermission() {
+      requestCalls += 1;
+      PermissionMock.permission = permissionOutcome;
+      return permissionOutcome;
+    }
+  }
+
+  const h = createClientHarness({
+    initialSettings: { webEnabled: true, browserNotification: false, osEnabled: true },
+    NotificationMock: PermissionMock,
+  });
+
+  const settingsSlot = h.getSettingsSlot();
+  const settingsFace = settingsSlot.options.inject();
+  assert.equal(await settingsFace.setField('osEnabled', false), true);
+  assert.equal(h.getNotice().sequence, 0, 'Successful settings save must be silent (no toast)');
+
+  // 2) Toggling Browser notifications from default -> denied does NOT persist browserNotification: true
+  const renderRows = () => settingsSlot.Component({
+    useSettings: (sel) => sel(settingsFace.hooks.settings.getSnapshot()),
+    useMutation: (sel) => sel(settingsFace.hooks.mutation.getSnapshot()),
+    setField: settingsFace.setField,
+    requestBrowserPermission: settingsFace.requestBrowserPermission,
+    t: (k) => k,
+  });
+  const rowsDefault = renderRows();
+  const browserSwitchDefault = collectElements(rowsDefault, (el) => el.type === h.primitives.Switch)[1];
+  assert.equal(browserSwitchDefault.props.disabled, false);
+  browserSwitchDefault.props.onChange(true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(requestCalls, 1);
+  assert.equal(h.formSetCalls.filter((c) => c.field === 'browserNotification').length, 0);
+
+  // 3) Denied state disables the Browser notifications switch and shows caption
+  const rowsDenied = renderRows();
+  const browserSwitchDenied = collectElements(rowsDenied, (el) => el.type === h.primitives.Switch)[1];
+  assert.equal(browserSwitchDenied.props.disabled, true);
+  assert.equal(browserSwitchDenied.props.checked, false);
+  const captionsDenied = collectElements(rowsDenied, (el) => el.props?.className === 'dsh-tcn-caption');
+  assert.equal(captionsDenied.length, 1);
+  assert.deepEqual(captionsDenied[0].children, ['browser.permissionDenied']);
+
+  // 4) Default -> granted persists browserNotification: true
+  PermissionMock.permission = 'default';
+  permissionOutcome = 'granted';
+  const rowsDefaultAgain = renderRows();
+  const browserSwitchGrant = collectElements(rowsDefaultAgain, (el) => el.type === h.primitives.Switch)[1];
+  browserSwitchGrant.props.onChange(true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(requestCalls, 2);
+  assert.deepEqual(
+    h.formSetCalls.filter((c) => c.field === 'browserNotification'),
+    [{ field: 'browserNotification', value: true }],
+  );
+  assert.equal(h.getNotice().sequence, 0, 'Silent save after granting permission');
+  h.dispose();
+
+  // 5) Unsupported browser disables switch and shows unsupported caption
+  const hUnsupported = createClientHarness({
+    initialSettings: { webEnabled: true, browserNotification: false, osEnabled: true },
+    NotificationMock: undefined,
+  });
+  const unsupSlot = hUnsupported.getSettingsSlot();
+  const unsupFace = unsupSlot.options.inject();
+  const rowsUnsup = unsupSlot.Component({
+    useSettings: (sel) => sel(unsupFace.hooks.settings.getSnapshot()),
+    useMutation: (sel) => sel(unsupFace.hooks.mutation.getSnapshot()),
+    setField: unsupFace.setField,
+    requestBrowserPermission: unsupFace.requestBrowserPermission,
+    t: (k) => k,
+  });
+  const browserSwitchUnsup = collectElements(rowsUnsup, (el) => el.type === hUnsupported.primitives.Switch)[1];
+  assert.equal(browserSwitchUnsup.props.disabled, true);
+  const captionsUnsup = collectElements(rowsUnsup, (el) => el.props?.className === 'dsh-tcn-caption');
+  assert.equal(captionsUnsup.length, 1);
+  assert.deepEqual(captionsUnsup[0].children, ['browser.unsupported']);
+  hUnsupported.dispose();
+
+  // 6) Failed save shows error Toast with warning icon (no View action)
+  const hFail = createClientHarness({
+    formSetResult: false,
+    activeLocale: 'zh',
+  });
+  const failFace = hFail.getSettingsSlot().options.inject();
+  assert.equal(await failFace.setField('webEnabled', false), false);
+  assert.equal(hFail.getNotice().sequence, 1);
+  assert.equal(hFail.getNotice().tone, 'error');
+  assert.equal(hFail.getNotice().text, '通知设置保存失败，请重试。');
+  assert.equal(hFail.getNotice().sessionId, null);
+
+  const failToastSlot = hFail.getToastSlot();
+  const failToastFace = failToastSlot.options.inject();
+  const renderedFailToast = failToastSlot.Component({
+    useNotice: (sel) => sel(failToastFace.hooks.notice.getSnapshot()),
+    dismiss: failToastFace.dismiss,
+    openSession: failToastFace.openSession,
+    canOpenSession: failToastFace.canOpenSession,
+    t: (k) => hFail.localeRegistry.get(hFail.clientMod.LOCALE_NAMESPACE).zh[k] ?? k,
+  });
+  assert.equal(renderedFailToast.type, hFail.primitives.Toast);
+  assert.equal(renderedFailToast.props.tone, undefined);
+  assert.equal(renderedFailToast.props.icon?.type, hFail.primitives.IconWarningOutlineRegular);
+  assert.equal(renderedFailToast.props.actions, undefined);
+  hFail.dispose();
+});
+
+test('Completion Toast View action and Browser Notification onclick open target session and respect i18n', () => {
+  const createdNotifications = [];
+  class ClickableNotification {
+    static permission = 'granted';
+    constructor(title, opts) {
+      this.title = title;
+      this.opts = opts;
+      this.closed = false;
+      this.onclick = null;
+      createdNotifications.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  const binding = makeBinding({ entries: [] });
+  const h = createClientHarness({
+    initialSettings: { webEnabled: true, browserNotification: true, osEnabled: true },
+    initialList: {
+      ids: ['sess-bg-42'],
+      byId: { 'sess-bg-42': { id: 'sess-bg-42', displayTitle: '生成发布说明', running: true, blank: false } },
+      phase: 'ready',
+    },
+    initialStatus: new Map([
+      ['sess-bg-42', { running: true, completionUnread: false, completionFailed: false }],
+    ]),
+    bindings: new Map([['sess-bg-42', binding]]),
+    NotificationMock: ClickableNotification,
+    activeLocale: 'zh',
+  });
+
+  binding.setEntries([turnEndEntry('completed', { seq: 9, turn: 1 })]);
+  h.statusStore.set(new Map([
+    ['sess-bg-42', { running: false, completionUnread: true, completionFailed: false }],
+  ]));
+
+  // Verify Chinese Toast copy + View action
+  const notice = h.getNotice();
+  assert.equal(notice.text, '任务已完成：生成发布说明');
+  assert.equal(notice.sessionId, 'sess-bg-42');
+
+  const toastSlot = h.getToastSlot();
+  const toastFace = toastSlot.options.inject();
+  const zhDict = h.localeRegistry.get(h.clientMod.LOCALE_NAMESPACE).zh;
+  const renderedToast = toastSlot.Component({
+    useNotice: (sel) => sel(toastFace.hooks.notice.getSnapshot()),
+    dismiss: toastFace.dismiss,
+    openSession: toastFace.openSession,
+    canOpenSession: toastFace.canOpenSession,
+    t: (k) => zhDict[k] ?? k,
+  });
+  assert.equal(renderedToast.type, h.primitives.Toast);
+  assert.equal(renderedToast.props.tone, 'success');
+  assert.equal(renderedToast.props.actions.length, 1);
+  assert.equal(renderedToast.props.actions[0].label, '查看');
+
+  // Clicking Toast "查看" dismisses the toast and navigates to sess-bg-42
+  renderedToast.props.actions[0].onClick();
+  assert.deepEqual(h.openSessionCalls, ['sess-bg-42']);
+  assert.equal(h.getNotice().text, null);
+
+  // Verify Browser Notification copy and onclick focuses window, opens session, and closes notification
+  assert.equal(createdNotifications.length, 1);
+  assert.equal(createdNotifications[0].title, '生成发布说明');
+  assert.equal(createdNotifications[0].opts.body, '当前任务已完成。');
+  assert.equal(typeof createdNotifications[0].onclick, 'function');
+
+  createdNotifications[0].onclick();
+  assert.equal(h.getWindowFocusCalls(), 1);
+  assert.deepEqual(h.openSessionCalls, ['sess-bg-42', 'sess-bg-42']);
+  assert.equal(createdNotifications[0].closed, true);
+
+  // Verify full zh/en locale key parity and absence of internal jargon
+  const locales = h.localeRegistry.get(h.clientMod.LOCALE_NAMESPACE);
+  assert.deepEqual(Object.keys(locales.zh).sort(), Object.keys(locales.en).sort());
+  for (const [key, value] of Object.entries(locales.zh)) {
+    assert.equal(/\b(Host|macOS|Linux|Web)\b/i.test(value), false, `zh["${key}"] should not contain technical jargon: ${value}`);
+  }
+  for (const [key, value] of Object.entries(locales.en)) {
+    assert.equal(/\b(Host|macOS|Linux|Web)\b/i.test(value), false, `en["${key}"] should not contain technical jargon: ${value}`);
+  }
 
   h.dispose();
 });
