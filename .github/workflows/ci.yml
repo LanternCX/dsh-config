@@ -16,5 +16,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: node --test plugins/memory/index.test.mjs
+      - run: node --test plugins/*/*.test.mjs
       - run: node plugins/memory/harness.mjs

@@ -1,0 +1,3 @@
+- insert:
+    - id: message-edit-rewind
+      name: ../../plugins/message-edit-rewind/index.mjs
