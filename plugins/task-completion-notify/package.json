@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-task-completion-notify",
   "version": "0.1.0",
-  "description": "Web and optional Host OS notifications for ordinary root task completion in DSH Web",
+  "description": "Codex-aligned task completion notifications for ordinary root sessions in DSH Web",
   "private": true,
   "type": "module",
   "main": "./index.mjs",

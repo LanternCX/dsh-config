@@ -8,13 +8,18 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const { createSnapshotStore } = require('@deepseek-ai/dsh-client-store');
     const {
-      Switch,
+      Button,
+      Menu,
       Toast,
+      FishLogo,
+      IconChevronDownOutlineRegular,
       IconWarningOutlineRegular,
     } = require('@deepseek-ai/dsh-client-ui-primitives/client');
 
     const SETTINGS_NAMESPACE = 'task-completion-notify';
     const LOCALE_NAMESPACE = 'settings.taskCompletionNotify';
+    const POLICIES = Object.freeze(['always', 'unfocused', 'never']);
+    const DEFAULT_POLICY = 'unfocused';
     const MAX_DEDUPE_ENTRIES = 200;
     const TOAST_HOLD_MS = 4000;
     const ERROR_TOAST_HOLD_MS = 4000;
@@ -22,16 +27,26 @@ window.__ModuleLoader__.load({
     const MAX_TITLE_CHARS = 80;
     const SKIPPED_ORIGINS = new Set(['side', 'subagent', 'child', 'background', 'internal', 'cron', 'system']);
 
+    // Cross-tab coordination (same-origin localStorage): the focused DSH tab
+    // holds a short lease, and every background completion is claimed once by
+    // its durable turn/end identity so multiple open tabs never alert twice.
+    const FOCUS_LEASE_KEY = 'dsh-tcn:focused-tab';
+    const CLAIM_PREFIX = 'dsh-tcn:claim:';
+    const FOCUS_LEASE_TTL_MS = 15000;
+    const FOCUS_LEASE_REFRESH_MS = 5000;
+    const CLAIM_TTL_MS = 10 * 60 * 1000;
+    const CLAIM_SETTLE_MS = 50;
+
     const en = {
-      'web.title': 'Task completion',
-      'web.description': 'Show an in-page notification when a task finishes.',
-      'browser.title': 'Browser notifications',
-      'browser.description': 'Send a browser notification when a task finishes.',
-      'browser.permissionDenied': 'Blocked by browser settings. Allow notifications in your browser site settings.',
-      'browser.unsupported': 'Not supported in this browser.',
-      'browser.requiresWeb': 'Turn on Task completion first.',
-      'os.title': 'System notifications',
-      'os.description': 'Send a desktop notification when a task finishes.',
+      'title': 'Turn completion notifications',
+      'description': 'Choose when to be notified that a turn has finished.',
+      'policy.always': 'Always',
+      'policy.unfocused': 'Only when unfocused',
+      'policy.never': 'Never',
+      'policy.ariaLabel': 'Turn completion notifications: {value}',
+      'permission.allow': 'Allow notifications',
+      'permission.denied': 'Browser notifications are blocked. In-page alerts will be used instead.',
+      'permission.unsupported': 'Browser notifications are unavailable here. In-page alerts will be used instead.',
       'toast.completed': 'Task completed: {title}',
       'toast.completedFallback': 'Task completed',
       'toast.view': 'View',
@@ -40,15 +55,15 @@ window.__ModuleLoader__.load({
     };
 
     const zh = {
-      'web.title': '任务完成提示',
-      'web.description': '任务完成时，在页面顶部显示提示。',
-      'browser.title': '浏览器通知',
-      'browser.description': '任务完成时发送浏览器桌面通知。',
-      'browser.permissionDenied': '通知权限已被阻止，请在浏览器站点设置中重新允许。',
-      'browser.unsupported': '当前浏览器不支持桌面通知。',
-      'browser.requiresWeb': '请先开启“任务完成提示”。',
-      'os.title': '系统通知',
-      'os.description': '任务完成时发送系统桌面通知。',
+      'title': '任务完成提醒',
+      'description': '选择任务完成后何时提醒你。',
+      'policy.always': '始终',
+      'policy.unfocused': '仅未聚焦时',
+      'policy.never': '从不',
+      'policy.ariaLabel': '任务完成提醒：{value}',
+      'permission.allow': '允许浏览器通知',
+      'permission.denied': '浏览器已阻止系统通知，未聚焦时将改用页内提示。',
+      'permission.unsupported': '当前浏览器不支持系统通知，未聚焦时将改用页内提示。',
       'toast.completed': '任务已完成：{title}',
       'toast.completedFallback': '任务已完成',
       'toast.view': '查看',
@@ -57,14 +72,25 @@ window.__ModuleLoader__.load({
     };
 
     const CSS = {
-      group: 'dsh-tcn-group',
       row: 'dsh-tcn-row',
       text: 'dsh-tcn-text',
       title: 'dsh-tcn-title',
       description: 'dsh-tcn-description',
       caption: 'dsh-tcn-caption',
-      control: 'dsh-tcn-control',
+      permissionAction: 'dsh-tcn-permission-action',
+      selector: 'dsh-tcn-selector',
+      chevron: 'dsh-tcn-chevron',
     };
+
+    const POLICY_OPTIONS = [
+      { id: 'always', labelKey: 'policy.always' },
+      { id: 'unfocused', labelKey: 'policy.unfocused' },
+      { id: 'never', labelKey: 'policy.never' },
+    ];
+
+    function normalizePolicy(value) {
+      return POLICIES.includes(value) ? value : DEFAULT_POLICY;
+    }
 
     function cleanText(value, max) {
       return String(value ?? '')
@@ -83,10 +109,10 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function readSyncedBool(syncedConfig, field, fallback) {
-      const ref = syncedConfig?.[field];
+    function readSyncedPolicy(syncedConfig) {
+      const ref = syncedConfig?.policy;
       const val = ref && typeof ref === 'object' && typeof ref.get === 'function' ? ref.get() : ref;
-      return typeof val === 'boolean' ? val : fallback;
+      return normalizePolicy(val);
     }
 
     function getNotificationApi() {
@@ -98,6 +124,386 @@ window.__ModuleLoader__.load({
       const NotificationApi = getNotificationApi();
       if (!NotificationApi) return 'unsupported';
       return typeof NotificationApi.permission === 'string' ? NotificationApi.permission : 'default';
+    }
+
+    function getNotificationIconUrl() {
+      if (typeof document === 'undefined' || document === null) return undefined;
+      const link = typeof document.querySelector === 'function'
+        ? document.querySelector('link[rel="apple-touch-icon"]')
+        : null;
+      if (link && typeof link.href === 'string' && link.href.length > 0) {
+        return link.href;
+      }
+      try {
+        if (typeof URL === 'function' && typeof document.baseURI === 'string' && document.baseURI.length > 0) {
+          return new URL('./apple-touch-icon.png', document.baseURI).href;
+        }
+      } catch {
+        // Fall through when no resolvable page URL is available.
+      }
+      return undefined;
+    }
+
+    function readDocumentFocused() {
+      const doc = typeof globalThis !== 'undefined' ? globalThis.document : undefined;
+      if (!doc) return true;
+      const visible = typeof doc.visibilityState === 'string' ? doc.visibilityState === 'visible' : true;
+      const hasFocus = typeof doc.hasFocus === 'function' ? Boolean(doc.hasFocus()) : true;
+      return visible && hasFocus;
+    }
+
+    function getSafeLocalStorage() {
+      try {
+        const storage = typeof globalThis !== 'undefined' ? globalThis.localStorage : undefined;
+        if (
+          storage &&
+          typeof storage.getItem === 'function' &&
+          typeof storage.setItem === 'function' &&
+          typeof storage.removeItem === 'function'
+        ) {
+          return storage;
+        }
+      } catch {
+        // Storage access can throw in private/restricted browser modes.
+      }
+      return null;
+    }
+
+    function getSafeLocks() {
+      try {
+        const locks = typeof globalThis !== 'undefined' ? globalThis.navigator?.locks : undefined;
+        if (locks && typeof locks.request === 'function') {
+          return locks;
+        }
+      } catch {
+        // Lock API access can throw in restricted browser modes.
+      }
+      return null;
+    }
+
+    function parseJson(raw) {
+      if (typeof raw !== 'string' || raw.length === 0) return null;
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    }
+
+    function makeTabId() {
+      return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    class CrossTabCoordinator {
+      constructor(options = {}) {
+        this.tabId = options.tabId || makeTabId();
+        this.now = typeof options.now === 'function' ? options.now : () => Date.now();
+        this.getStorage = typeof options.getStorage === 'function' ? options.getStorage : getSafeLocalStorage;
+        this.getLocks = typeof options.getLocks === 'function' ? options.getLocks : getSafeLocks;
+        this.focusLeaseTtlMs = options.focusLeaseTtlMs ?? FOCUS_LEASE_TTL_MS;
+        this.focusLeaseRefreshMs = options.focusLeaseRefreshMs ?? FOCUS_LEASE_REFRESH_MS;
+        this.claimTtlMs = options.claimTtlMs ?? CLAIM_TTL_MS;
+        this.claimSettleMs = options.claimSettleMs ?? CLAIM_SETTLE_MS;
+
+        this.forcedUnfocused = false;
+        this.refreshTimer = null;
+        this.pendingClaims = new Set();
+        this.disposed = false;
+      }
+
+      isOwnTabFocused() {
+        return !this.forcedUnfocused && readDocumentFocused();
+      }
+
+      readFocusLease() {
+        const storage = this.getStorage();
+        if (!storage) return null;
+        try {
+          const parsed = parseJson(storage.getItem(FOCUS_LEASE_KEY));
+          if (!parsed || typeof parsed.tabId !== 'string' || typeof parsed.expiresAt !== 'number') {
+            return null;
+          }
+          if (parsed.expiresAt <= this.now()) {
+            return null;
+          }
+          return parsed;
+        } catch {
+          return null;
+        }
+      }
+
+      writeFocusLease() {
+        const storage = this.getStorage();
+        if (!storage) return;
+        try {
+          storage.setItem(
+            FOCUS_LEASE_KEY,
+            JSON.stringify({
+              tabId: this.tabId,
+              expiresAt: this.now() + this.focusLeaseTtlMs,
+            }),
+          );
+        } catch {
+          // Ignore quota/security storage errors.
+        }
+      }
+
+      releaseFocusLease() {
+        const storage = this.getStorage();
+        if (!storage) return;
+        try {
+          const parsed = parseJson(storage.getItem(FOCUS_LEASE_KEY));
+          if (parsed && parsed.tabId === this.tabId) {
+            storage.removeItem(FOCUS_LEASE_KEY);
+          }
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+
+      syncFocusLease() {
+        if (this.disposed) return;
+        if (this.isOwnTabFocused()) {
+          this.writeFocusLease();
+        } else {
+          this.releaseFocusLease();
+        }
+      }
+
+      isAppFocused() {
+        if (this.isOwnTabFocused()) {
+          this.writeFocusLease();
+          return true;
+        }
+        const lease = this.readFocusLease();
+        return Boolean(lease && lease.tabId !== this.tabId);
+      }
+
+      start() {
+        const onFocus = () => {
+          this.forcedUnfocused = false;
+          this.syncFocusLease();
+        };
+        const onBlur = () => {
+          this.forcedUnfocused = true;
+          this.releaseFocusLease();
+        };
+        const onVisibilityChange = () => {
+          const doc = typeof globalThis !== 'undefined' ? globalThis.document : undefined;
+          if (doc && doc.visibilityState === 'visible') {
+            this.forcedUnfocused = false;
+          } else if (doc && doc.visibilityState === 'hidden') {
+            this.forcedUnfocused = true;
+          }
+          this.syncFocusLease();
+        };
+
+        this.syncFocusLease();
+
+        const win = typeof globalThis !== 'undefined' ? globalThis.window : undefined;
+        const doc = typeof globalThis !== 'undefined' ? globalThis.document : undefined;
+
+        if (win && typeof win.addEventListener === 'function') {
+          win.addEventListener('focus', onFocus);
+          win.addEventListener('blur', onBlur);
+          win.addEventListener('pageshow', onFocus);
+          win.addEventListener('pagehide', onBlur);
+        }
+        if (doc && typeof doc.addEventListener === 'function') {
+          doc.addEventListener('visibilitychange', onVisibilityChange);
+          doc.addEventListener('pageshow', onFocus);
+          doc.addEventListener('pagehide', onBlur);
+        }
+
+        if (typeof setInterval === 'function' && this.focusLeaseRefreshMs > 0) {
+          this.refreshTimer = setInterval(() => {
+            if (this.isOwnTabFocused()) {
+              this.writeFocusLease();
+            }
+          }, this.focusLeaseRefreshMs);
+          if (typeof this.refreshTimer?.unref === 'function') {
+            this.refreshTimer.unref();
+          }
+        }
+
+        return () => {
+          this.disposed = true;
+          if (this.refreshTimer !== null) {
+            clearInterval(this.refreshTimer);
+            this.refreshTimer = null;
+          }
+          for (const cancel of this.pendingClaims) {
+            cancel();
+          }
+          this.pendingClaims.clear();
+
+          if (win && typeof win.removeEventListener === 'function') {
+            win.removeEventListener('focus', onFocus);
+            win.removeEventListener('blur', onBlur);
+            win.removeEventListener('pageshow', onFocus);
+            win.removeEventListener('pagehide', onBlur);
+          }
+          if (doc && typeof doc.removeEventListener === 'function') {
+            doc.removeEventListener('visibilitychange', onVisibilityChange);
+            doc.removeEventListener('pageshow', onFocus);
+            doc.removeEventListener('pagehide', onBlur);
+          }
+          this.releaseFocusLease();
+        };
+      }
+
+      pruneExpiredClaims(storage) {
+        if (typeof storage.length !== 'number' || typeof storage.key !== 'function') return;
+        const now = this.now();
+        const expired = [];
+        try {
+          for (let i = 0; i < storage.length; i++) {
+            const key = storage.key(i);
+            if (typeof key !== 'string' || !key.startsWith(CLAIM_PREFIX)) continue;
+            const parsed = parseJson(storage.getItem(key));
+            if (!parsed || typeof parsed.expiresAt !== 'number' || parsed.expiresAt <= now) {
+              expired.push(key);
+            }
+          }
+          for (const key of expired) {
+            storage.removeItem(key);
+          }
+        } catch {
+          // Ignore storage iteration errors.
+        }
+      }
+
+      claimCompletion(identity, onWon) {
+        if (this.disposed) return false;
+        const storage = this.getStorage();
+        if (!storage || !identity) {
+          onWon();
+          return true;
+        }
+
+        const key = `${CLAIM_PREFIX}${identity}`;
+        const now = this.now();
+
+        try {
+          const existing = parseJson(storage.getItem(key));
+          if (existing && typeof existing.expiresAt === 'number' && existing.expiresAt > now) {
+            return false;
+          }
+        } catch {
+          onWon();
+          return true;
+        }
+
+        // Prefer Web Locks API for atomic cross-tab claiming without setTimeout:
+        // hidden/background browser tabs throttle setTimeout (>= 1s, up to 60s
+        // under Chromium intensive throttling), whereas navigator.locks runs
+        // immediately on arrival of the turn/end event.
+        const locks = this.getLocks();
+        if (locks) {
+          let active = true;
+          const cancel = () => {
+            active = false;
+            this.pendingClaims.delete(cancel);
+          };
+          this.pendingClaims.add(cancel);
+          try {
+            const promise = locks.request(key, () => {
+              this.pendingClaims.delete(cancel);
+              if (!active || this.disposed) return;
+              const lockNow = this.now();
+              try {
+                const existing = parseJson(storage.getItem(key));
+                if (existing && typeof existing.expiresAt === 'number' && existing.expiresAt > lockNow) {
+                  return;
+                }
+                this.pruneExpiredClaims(storage);
+                storage.setItem(
+                  key,
+                  JSON.stringify({
+                    tabId: this.tabId,
+                    expiresAt: lockNow + this.claimTtlMs,
+                  }),
+                );
+              } catch {
+                // Proceed if storage fails unexpectedly.
+              }
+              onWon();
+            });
+            if (promise && typeof promise.catch === 'function') {
+              promise.catch(() => {
+                this.pendingClaims.delete(cancel);
+                if (!active || this.disposed) return;
+                this.claimWithStorageSettle(storage, key, onWon);
+              });
+            }
+            return true;
+          } catch {
+            this.pendingClaims.delete(cancel);
+            // Fall through to localStorage settle fallback.
+          }
+        }
+
+        return this.claimWithStorageSettle(storage, key, onWon);
+      }
+
+      claimWithStorageSettle(storage, key, onWon) {
+        if (this.disposed) return false;
+        const now = this.now();
+
+        try {
+          const existing = parseJson(storage.getItem(key));
+          if (existing && typeof existing.expiresAt === 'number' && existing.expiresAt > now) {
+            return false;
+          }
+
+          this.pruneExpiredClaims(storage);
+          storage.setItem(
+            key,
+            JSON.stringify({
+              tabId: this.tabId,
+              expiresAt: now + this.claimTtlMs,
+            }),
+          );
+        } catch {
+          onWon();
+          return true;
+        }
+
+        const verifyAndRun = () => {
+          if (this.disposed) return;
+          try {
+            const current = parseJson(storage.getItem(key));
+            if (current && current.tabId !== this.tabId) {
+              return;
+            }
+          } catch {
+            // Proceed if verification fails unexpectedly.
+          }
+          onWon();
+        };
+
+        if (this.claimSettleMs <= 0 || typeof setTimeout !== 'function') {
+          verifyAndRun();
+          return true;
+        }
+
+        let timer = null;
+        const cancel = () => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          this.pendingClaims.delete(cancel);
+        };
+        this.pendingClaims.add(cancel);
+        timer = setTimeout(() => {
+          this.pendingClaims.delete(cancel);
+          timer = null;
+          verifyAndRun();
+        }, this.claimSettleMs);
+
+        return true;
+      }
     }
 
     function isOrdinaryRootClientSession(sessionId, sessions, bindingOverride) {
@@ -185,11 +591,12 @@ window.__ModuleLoader__.load({
     }
 
     class TaskCompletionController {
-      constructor(ctx, form, syncedConfig) {
+      constructor(ctx, form, syncedConfig, options = {}) {
         this.ctx = ctx;
         this.form = form;
         this.syncedConfig = syncedConfig;
         this.boundT = typeof ctx.locale?.bind === 'function' ? ctx.locale.bind(LOCALE_NAMESPACE) : null;
+        this.coordinator = options.coordinator || new CrossTabCoordinator(options.coordinatorOptions);
 
         this.noticeState = createSnapshotStore({
           text: null,
@@ -210,24 +617,16 @@ window.__ModuleLoader__.load({
         this.disposed = false;
       }
 
-      readSetting(field, defaultValue) {
+      getPolicy() {
         const formSnap = this.form?.getSnapshot?.();
-        if (formSnap?.status === 'ready' && typeof formSnap.value?.[field] === 'boolean') {
-          return formSnap.value[field];
+        if (formSnap?.status === 'ready' && POLICIES.includes(formSnap.value?.policy)) {
+          return formSnap.value.policy;
         }
-        return readSyncedBool(this.syncedConfig, field, defaultValue);
+        return readSyncedPolicy(this.syncedConfig);
       }
 
-      isWebEnabled() {
-        return this.readSetting('webEnabled', true);
-      }
-
-      isBrowserNotificationEnabled() {
-        return this.readSetting('browserNotification', false);
-      }
-
-      isOsEnabled() {
-        return this.readSetting('osEnabled', true);
+      isNotificationEnabled() {
+        return this.getPolicy() !== 'never';
       }
 
       t(key, params) {
@@ -247,9 +646,13 @@ window.__ModuleLoader__.load({
       }
 
       start() {
+        const stopCoordinator = this.coordinator.start();
         const statusService = this.ctx.uiSession?.sessionStatus;
         if (!statusService || typeof statusService.getSnapshot !== 'function' || typeof statusService.subscribe !== 'function') {
-          return () => {};
+          return () => {
+            this.disposed = true;
+            stopCoordinator();
+          };
         }
 
         // Seed baseline without notifying for pre-existing completed sessions.
@@ -262,6 +665,7 @@ window.__ModuleLoader__.load({
         return () => {
           this.disposed = true;
           unsubscribe();
+          stopCoordinator();
           for (const id of [...this.pendingChecks.keys()]) {
             this.cancelPendingCheck(id);
           }
@@ -359,6 +763,19 @@ window.__ModuleLoader__.load({
         return entry;
       }
 
+      retainRunningSessions() {
+        if (!this.isNotificationEnabled()) return;
+        for (const [sessionId, running] of this.prevRunning) {
+          if (
+            running === true &&
+            !this.excludedSessions.has(sessionId) &&
+            isOrdinaryRootClientSession(sessionId, this.ctx.sessions)
+          ) {
+            this.retainSession(sessionId);
+          }
+        }
+      }
+
       seedBaseline(snapshot) {
         this.prevRunning.clear();
         if (!snapshot || typeof snapshot[Symbol.iterator] !== 'function') return;
@@ -372,12 +789,19 @@ window.__ModuleLoader__.load({
 
           if (
             running === true &&
-            this.isWebEnabled() &&
+            this.isNotificationEnabled() &&
             !this.excludedSessions.has(sessionId) &&
             isOrdinaryRootClientSession(sessionId, this.ctx.sessions, binding)
           ) {
             this.retainSession(sessionId);
           }
+        }
+      }
+
+      seedAllBoundTurnEnds() {
+        if (typeof this.ctx.sessions?.binding !== 'function') return;
+        for (const sessionId of this.prevRunning.keys()) {
+          this.seedSeenTurnEnd(sessionId, this.getBinding(sessionId));
         }
       }
 
@@ -393,8 +817,9 @@ window.__ModuleLoader__.load({
 
           if (curr === true && prev !== true) {
             this.cancelPendingCheck(sessionId);
+            this.seedSeenTurnEnd(sessionId, this.getBinding(sessionId));
             if (
-              this.isWebEnabled() &&
+              this.isNotificationEnabled() &&
               !this.excludedSessions.has(sessionId) &&
               isOrdinaryRootClientSession(sessionId, this.ctx.sessions)
             ) {
@@ -413,10 +838,43 @@ window.__ModuleLoader__.load({
         }
       }
 
+      deliverCompletion(sessionId, identity) {
+        const policy = this.getPolicy();
+        if (policy === 'never') return;
+
+        const title = resolveSessionTitle(sessionId, this.ctx.sessions);
+        const toastText = title
+          ? this.t('toast.completed', { title })
+          : this.t('toast.completedFallback');
+        const notificationTitle = title || this.t('toast.completedFallback');
+
+        const appFocused = this.coordinator.isAppFocused();
+
+        if (appFocused) {
+          // Focused: 'unfocused' sends nothing; 'always' shows the in-page Toast
+          // only in the focused tab, never a Browser Notification.
+          if (policy === 'always' && this.coordinator.isOwnTabFocused()) {
+            this.showToast(toastText, 'success', TOAST_HOLD_MS, sessionId);
+          }
+          return;
+        }
+
+        // Unfocused ('unfocused' or 'always'): coordinate across open tabs so
+        // only one tab delivers. Prefer Browser Notification; fall back to the
+        // in-page Toast only if Browser Notification is unavailable.
+        this.coordinator.claimCompletion(identity, () => {
+          if (this.disposed) return;
+          const sent = this.showBrowserNotification(notificationTitle, sessionId);
+          if (!sent) {
+            this.showToast(toastText, 'success', TOAST_HOLD_MS, sessionId);
+          }
+        });
+      }
+
       evaluateBindingCompletion(sessionId, binding) {
         if (!binding) return 'waiting';
         if (
-          !this.isWebEnabled() ||
+          !this.isNotificationEnabled() ||
           this.excludedSessions.has(sessionId) ||
           !isOrdinaryRootClientSession(sessionId, this.ctx.sessions, binding)
         ) {
@@ -433,20 +891,15 @@ window.__ModuleLoader__.load({
           return 'handled';
         }
 
-        const title = resolveSessionTitle(sessionId, this.ctx.sessions);
-        const toastText = title
-          ? this.t('toast.completed', { title })
-          : this.t('toast.completedFallback');
-
-        this.showToast(toastText, 'success', TOAST_HOLD_MS, sessionId);
-        this.maybeShowBrowserNotification(title || this.t('toast.completedFallback'), sessionId);
+        this.deliverCompletion(sessionId, identity);
         return 'handled';
       }
 
       onRunningEnded(sessionId, status) {
         this.cancelPendingCheck(sessionId);
 
-        if (!this.isWebEnabled() || !status || status.completionFailed === true) {
+        if (!this.isNotificationEnabled() || !status || status.completionFailed === true) {
+          this.seedSeenTurnEnd(sessionId, this.getBinding(sessionId));
           this.releaseRetained(sessionId);
           return;
         }
@@ -592,12 +1045,14 @@ window.__ModuleLoader__.load({
         }
       }
 
-      maybeShowBrowserNotification(title, sessionId = null) {
-        if (!this.isBrowserNotificationEnabled()) return false;
+      showBrowserNotification(title, sessionId = null) {
         const NotificationApi = getNotificationApi();
         if (!NotificationApi || NotificationApi.permission !== 'granted') return false;
         try {
-          const notification = new NotificationApi(title, { body: this.t('browser.body') });
+          const options = { body: this.t('browser.body') };
+          const icon = getNotificationIconUrl();
+          if (icon) options.icon = icon;
+          const notification = new NotificationApi(title, options);
           if (notification && typeof notification === 'object') {
             notification.onclick = () => {
               try {
@@ -621,17 +1076,23 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async setField(field, value) {
+      async setPolicy(policy) {
+        const normalized = normalizePolicy(policy);
         if (this.mutationState.getSnapshot().busy) return false;
         this.mutationState.update((draft) => { draft.busy = true; });
         let accepted = false;
         try {
-          accepted = await this.form.set(field, value);
+          accepted = await this.form.set('policy', normalized);
         } catch {
           accepted = false;
         }
         this.mutationState.update((draft) => { draft.busy = false; });
-        if (!accepted) {
+        if (accepted) {
+          if (normalized !== 'never') {
+            this.seedAllBoundTurnEnds();
+            this.retainRunningSessions();
+          }
+        } else {
           this.showToast(this.t('toast.failed'), 'error', ERROR_TOAST_HOLD_MS, null);
         }
         return accepted;
@@ -651,15 +1112,16 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function NotificationSettingsRows({
+    function NotificationSettingsRow({
       useSettings,
       useMutation,
-      setField,
+      setPolicy,
       requestBrowserPermission,
       t,
     }) {
       const settings = useSettings((value) => value);
       const busy = useMutation((value) => value.busy);
+      const [open, setOpen] = React.useState(false);
       const [permission, setPermission] = React.useState(() => getBrowserPermission());
       const [requestingPermission, setRequestingPermission] = React.useState(false);
 
@@ -685,115 +1147,103 @@ window.__ModuleLoader__.load({
       }, []);
 
       const disabled = busy || settings.status !== 'ready' || !settings.writable;
-      const webEnabled = settings.value?.webEnabled ?? true;
-      const browserNotification = settings.value?.browserNotification ?? false;
-      const osEnabled = settings.value?.osEnabled ?? true;
+      const policy = normalizePolicy(settings.value?.policy);
 
-      const onToggleWeb = React.useCallback((next) => {
-        void setField('webEnabled', next);
-      }, [setField]);
+      const closeMenu = React.useCallback(() => {
+        setOpen(false);
+      }, []);
 
-      const onToggleBrowser = React.useCallback((next) => {
-        if (next && permission === 'default') {
-          setRequestingPermission(true);
-          void requestBrowserPermission()
-            .then((nextPermission) => {
-              setPermission(nextPermission);
-              if (nextPermission === 'granted') {
-                return setField('browserNotification', true);
-              }
-              return false;
-            })
-            .finally(() => {
-              setRequestingPermission(false);
-            });
-          return;
+      const toggleMenu = React.useCallback(() => {
+        if (disabled) return;
+        setOpen((value) => !value);
+      }, [disabled]);
+
+      const onSelectPolicy = React.useCallback((id) => {
+        setOpen(false);
+        const nextPolicy = normalizePolicy(id);
+        if (nextPolicy !== policy) {
+          void setPolicy(nextPolicy);
         }
-        void setField('browserNotification', next);
-      }, [permission, requestBrowserPermission, setField]);
+      }, [policy, setPolicy]);
 
-      const onToggleOs = React.useCallback((next) => {
-        void setField('osEnabled', next);
-      }, [setField]);
+      const onAllowNotifications = React.useCallback(() => {
+        if (requestingPermission) return;
+        setRequestingPermission(true);
+        void requestBrowserPermission()
+          .then((nextPermission) => {
+            setPermission(nextPermission);
+          })
+          .finally(() => {
+            setRequestingPermission(false);
+          });
+      }, [requestingPermission, requestBrowserPermission]);
 
-      const browserUnavailable = permission === 'unsupported' || permission === 'denied';
-      const browserCaption =
-        permission === 'denied'
-          ? t('browser.permissionDenied')
-          : permission === 'unsupported'
-            ? t('browser.unsupported')
+      const selectedOption = POLICY_OPTIONS.find((option) => option.id === policy) || POLICY_OPTIONS[1];
+      const selectedLabel = t(selectedOption.labelKey);
+
+      const showPermissionUi = policy !== 'never';
+      const permissionCaption =
+        showPermissionUi && permission === 'denied'
+          ? t('permission.denied')
+          : showPermissionUi && permission === 'unsupported'
+            ? t('permission.unsupported')
             : null;
-      const browserSwitchTitle =
-        browserCaption || (!webEnabled ? t('browser.requiresWeb') : undefined);
-      const browserChecked = browserNotification === true && permission === 'granted';
+      const showPermissionAction = showPermissionUi && permission === 'default';
 
       return React.createElement(
         'div',
-        { className: CSS.group },
+        { className: CSS.row },
         React.createElement(
           'div',
-          { className: CSS.row },
-          React.createElement(
-            'div',
-            { className: CSS.text },
-            React.createElement('div', { className: CSS.title }, t('web.title')),
-            React.createElement('div', { className: CSS.description }, t('web.description')),
-          ),
-          React.createElement(
-            'div',
-            { className: CSS.control },
-            React.createElement(Switch, {
-              checked: webEnabled === true,
-              label: t('web.title'),
+          { className: CSS.text },
+          React.createElement('div', { className: CSS.title }, t('title')),
+          React.createElement('div', { className: CSS.description }, t('description')),
+          permissionCaption
+            ? React.createElement('div', { className: CSS.caption }, permissionCaption)
+            : null,
+          showPermissionAction
+            ? React.createElement(
+                'div',
+                { className: CSS.permissionAction },
+                React.createElement(
+                  Button,
+                  {
+                    variant: 'outline',
+                    size: 'sm',
+                    disabled: requestingPermission,
+                    onClick: onAllowNotifications,
+                  },
+                  t('permission.allow'),
+                ),
+              )
+            : null,
+        ),
+        React.createElement(Menu, {
+          open: open && !disabled,
+          onClose: closeMenu,
+          items: POLICY_OPTIONS.map((option) => ({
+            id: option.id,
+            label: t(option.labelKey),
+          })),
+          selectedId: policy,
+          onSelect: onSelectPolicy,
+          align: 'end',
+          portal: true,
+          anchor: React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: CSS.selector,
               disabled,
-              onChange: onToggleWeb,
-            }),
+              'aria-haspopup': 'menu',
+              'aria-expanded': open && !disabled,
+              'aria-label': t('policy.ariaLabel', { value: selectedLabel }),
+              onClick: toggleMenu,
+            },
+            selectedLabel,
+            React.createElement(IconChevronDownOutlineRegular, { className: CSS.chevron }),
           ),
-        ),
-        React.createElement(
-          'div',
-          { className: CSS.row },
-          React.createElement(
-            'div',
-            { className: CSS.text },
-            React.createElement('div', { className: CSS.title }, t('browser.title')),
-            React.createElement('div', { className: CSS.description }, t('browser.description')),
-            browserCaption
-              ? React.createElement('div', { className: CSS.caption }, browserCaption)
-              : null,
-          ),
-          React.createElement(
-            'div',
-            { className: CSS.control },
-            React.createElement(Switch, {
-              checked: browserChecked,
-              label: t('browser.title'),
-              title: browserSwitchTitle,
-              disabled: disabled || requestingPermission || !webEnabled || browserUnavailable,
-              onChange: onToggleBrowser,
-            }),
-          ),
-        ),
-        React.createElement(
-          'div',
-          { className: CSS.row },
-          React.createElement(
-            'div',
-            { className: CSS.text },
-            React.createElement('div', { className: CSS.title }, t('os.title')),
-            React.createElement('div', { className: CSS.description }, t('os.description')),
-          ),
-          React.createElement(
-            'div',
-            { className: CSS.control },
-            React.createElement(Switch, {
-              checked: osEnabled === true,
-              label: t('os.title'),
-              disabled,
-              onChange: onToggleOs,
-            }),
-          ),
-        ),
+        }),
       );
     }
 
@@ -824,7 +1274,14 @@ window.__ModuleLoader__.load({
         onDone: dismiss,
       };
       if (notice.tone === 'success') {
-        toastProps.tone = 'success';
+        if (typeof FishLogo === 'function') {
+          toastProps.icon = React.createElement(FishLogo, {
+            size: 20,
+            className: 'dsh-tcn-toast-logo',
+          });
+        } else {
+          toastProps.tone = 'success';
+        }
       } else if (IconWarningOutlineRegular) {
         toastProps.icon = React.createElement(IconWarningOutlineRegular);
       }
@@ -846,7 +1303,7 @@ window.__ModuleLoader__.load({
 
       const settingsFace = () => ({
         hooks: { settings: form, mutation: controller.mutationState },
-        setField: (field, value) => controller.setField(field, value),
+        setPolicy: (policy) => controller.setPolicy(policy),
         requestBrowserPermission: () => controller.requestBrowserPermission(),
       });
 
@@ -861,7 +1318,7 @@ window.__ModuleLoader__.load({
                 locale: LOCALE_NAMESPACE,
                 inject: settingsFace,
               },
-              NotificationSettingsRows,
+              NotificationSettingsRow,
             ),
           ),
         ),
@@ -893,28 +1350,37 @@ window.__ModuleLoader__.load({
     exports.apply = apply;
     exports.SETTINGS_NAMESPACE = SETTINGS_NAMESPACE;
     exports.LOCALE_NAMESPACE = LOCALE_NAMESPACE;
+    exports.POLICIES = POLICIES;
+    exports.DEFAULT_POLICY = DEFAULT_POLICY;
+    exports.normalizePolicy = normalizePolicy;
+    exports.CrossTabCoordinator = CrossTabCoordinator;
     exports.TaskCompletionController = TaskCompletionController;
-    exports.NotificationSettingsRows = NotificationSettingsRows;
+    exports.NotificationSettingsRow = NotificationSettingsRow;
     exports.TaskCompletionToast = TaskCompletionToast;
     exports.isOrdinaryRootClientSession = isOrdinaryRootClientSession;
     exports.findLatestTurnEndEvent = findLatestTurnEndEvent;
     exports.isCompletedTurnEndEvent = isCompletedTurnEndEvent;
     exports.getTurnEndIdentity = getTurnEndIdentity;
+    exports.getNotificationIconUrl = getNotificationIconUrl;
+    exports.readDocumentFocused = readDocumentFocused;
     return module.exports;
   },
   meta: () => ({
     stylesheets: {
       'client.css': {
         text: () =>
-          `.dsh-tcn-group{display:flex;flex-direction:column}` +
-          `.dsh-tcn-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}` +
-          `.dsh-tcn-row:last-child{border-bottom:none}` +
+          `.dsh-tcn-row{display:flex;align-items:center;gap:8px;padding:16px 0}` +
           `.dsh-tcn-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;padding-right:48px}` +
-          `@media (max-width:767px){.dsh-tcn-text{padding-right:16px}}` +
+          `@media (max-width:767px){html:not([data-windows-titlebar]):not([data-platform='darwin']) .dsh-tcn-text{padding-right:16px}}` +
           `.dsh-tcn-title{font-size:14px;font-weight:400;line-height:22px;color:var(--dsw-alias-label-primary)}` +
           `.dsh-tcn-description{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-tertiary)}` +
           `.dsh-tcn-caption{font-size:12px;font-weight:400;line-height:18px;color:var(--dsw-alias-label-caption,var(--dsw-alias-label-tertiary))}` +
-          `.dsh-tcn-control{flex:none;display:inline-flex;align-items:center}`,
+          `.dsh-tcn-permission-action{display:flex;align-items:center;margin-top:4px}` +
+          `.dsh-tcn-selector{display:inline-flex;align-items:center;gap:12px;height:36px;padding:0 14px;border:none;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);font:inherit;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);cursor:pointer;flex:none}` +
+          `.dsh-tcn-selector:disabled{opacity:.5;cursor:not-allowed}` +
+          `@media (hover:hover){.dsh-tcn-selector:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}` +
+          `.dsh-tcn-chevron{flex:none}` +
+          `.dsh-tcn-toast-logo{display:block;flex:none;color:var(--dsw-alias-toast-label)}`,
       },
     },
   }),
