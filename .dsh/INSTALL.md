@@ -1,12 +1,10 @@
-# 配置 DSH Web（总安装手册）
+# 配置 DSH Web
 
-> **Agent 文档，普通用户无需阅读**：本手册供 DSH Agent 在为用户配置 DSH Web 时执行。普通用户请直接阅读根目录 [README.md](../README.md)。
+只修改当前用户的 Web 配置。已验证版本为 DSH 0.3.0-rc.4。不要停止当前服务、改动 Desktop、覆盖模型和凭据，或改变已有会话权限。项目概览见 [README.md](../README.md)。
 
-只修改当前用户的 Web 配置。已验证版本为 DSH 0.3.0-rc.4。不要停止当前服务、改动 Desktop、覆盖模型和凭据，或改变已有会话权限。
+## 包含的本地插件
 
-## 包含的自定义插件手册
-
-本仓库当前在 `main` 中包含两个可组合安装的本地插件，详细配置项、运行机制、降级逻辑与单插件排障请分别参阅其独立 Agent 文档：
+本仓库包含两个本地插件组合包，详细配置项、运行机制、降级逻辑与单插件排障见各自安装文档：
 
 - **跨会话记忆**（`dsh-plugin-local-memory`）：[plugins/memory/INSTALL.md](../plugins/memory/INSTALL.md)
 - **消息编辑与回退**（`dsh-plugin-message-edit-rewind`）：[plugins/message-edit-rewind/INSTALL.md](../plugins/message-edit-rewind/INSTALL.md)

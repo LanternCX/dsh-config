@@ -1,8 +1,6 @@
 # message-edit-rewind 安装与技术文档
 
-> **Agent 文档，普通用户无需阅读**：本文件供 DSH Agent 或开发者在安装、配置、排查与验证 `dsh-plugin-message-edit-rewind` 时使用。面向最终用户的功能说明请见 [README.md](./README.md)。
-
-面向 DSH Web 的 Host + Client 组合包插件（`dsh-plugin-message-edit-rewind`），支持在任意已持久化用户消息处直接**编辑重发**或**从此消息分叉（回退）**，通过创建截断后的子会话实现安全、无损的对话分支与重跑。
+面向 DSH Web 的 Host + Client 组合包插件（`dsh-plugin-message-edit-rewind`），支持在任意已持久化用户消息处直接**编辑重发**或**从此消息分叉（回退）**，通过创建截断后的子会话实现安全、无损的对话分支与重跑。功能说明见 [README.md](./README.md)。
 
 ## 安装与启用方式
 
