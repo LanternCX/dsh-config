@@ -101,6 +101,16 @@ export const Config = createConfigSchema(schemastery);
 export function apply(ctx, _config = {}, options = {}) {
   const dispatcher = options.dispatcher || createHostDispatcher(options.dispatcherOptions);
 
+  // Warm up (build/install/register) the platform's plugin-owned native provider
+  // in the background on host startup unless explicitly disabled (e.g. unit tests).
+  if (
+    options.autoProvision !== false &&
+    options.dispatcherOptions?.autoProvision !== false &&
+    typeof dispatcher?.ensureReady === 'function'
+  ) {
+    void dispatcher.ensureReady().catch(() => {});
+  }
+
   // Suppress the auto-generated raw plugin settings page: the Web client renders
   // a native General > Notifications row via configForms.whileServed.
   if (typeof ctx?.inject === 'function') {

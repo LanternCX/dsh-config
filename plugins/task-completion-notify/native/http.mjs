@@ -70,8 +70,8 @@ export function createRouteHandlers(dispatcher) {
       return;
     }
 
-    const capabilities = toPublicCapabilities(dispatcher.probe());
     if (!isLoopbackRequest(req)) {
+      const capabilities = toPublicCapabilities(dispatcher.probe());
       sendJson(res, 200, {
         ...capabilities,
         available: false,
@@ -82,7 +82,11 @@ export function createRouteHandlers(dispatcher) {
       return;
     }
 
-    sendJson(res, 200, capabilities);
+    const rawCaps =
+      typeof dispatcher.probeAsync === 'function'
+        ? await dispatcher.probeAsync()
+        : dispatcher.probe();
+    sendJson(res, 200, toPublicCapabilities(rawCaps));
   };
 
   const handleSend = async (req, res, peer) => {

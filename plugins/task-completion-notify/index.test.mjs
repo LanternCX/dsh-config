@@ -1,8 +1,20 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
@@ -23,21 +35,133 @@ import {
   apply,
 } from './index.mjs';
 import {
+  MACOS_NOTIFIER_BUNDLE_ID,
+  MACOS_NOTIFIER_PROVIDER_ID,
+  buildMacOsNotifierArgs,
   buildOsascriptArgs,
-  buildTerminalNotifierArgs,
+  clearMacOsDeliveredNotifications,
+  ensureMacOsNotifierReady,
+  getMacOsBundlePaths,
+  getMacOsSourcePaths,
   probeMacOsProviders,
+  renderMacOsInfoPlist,
   sendMacOsNotification,
 } from './native/adapters/macos.mjs';
 import {
+  WINDOWS_PLUGIN_AUMID,
+  WINDOWS_TOAST_PROVIDER_ID,
   buildWindowsPowerShellInvocation,
+  buildWindowsRegistrationInvocation,
+  ensureWindowsNotifierReady,
+  getWindowsScriptPaths,
   probeWindowsProviders,
+  resolveWindowsShortcutIcon,
+  resolveWindowsToastIcon,
   sendWindowsNotification,
 } from './native/adapters/windows.mjs';
 import { probeHostCapabilities, resolveDshIconPath, toPublicCapabilities } from './native/capabilities.mjs';
 
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(PLUGIN_DIR, '../..');
-const REAL_DSH_PACKAGES = '/tmp/dsh-asar.pJ96DT/dsh/node_modules/@deepseek-ai';
+
+// Extract only the needed @deepseek-ai packages from an installed DSH app.asar
+// into an isolated temp directory (cleaned up automatically on test completion).
+let extractedDshTempDir = null;
+let cachedDshPackagesDir;
+
+function findInstalledDshAsar() {
+  const home = process.env.HOME || process.env.USERPROFILE || homedir();
+  const localAppData = process.env.LOCALAPPDATA || (home ? join(home, 'AppData', 'Local') : '');
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const candidates = [];
+
+  if (process.env.DSH_APP_PATH) {
+    const base = process.env.DSH_APP_PATH.replace(/[\\/]+$/, '');
+    candidates.push(join(base, 'Contents', 'Resources', 'app.asar'));
+    candidates.push(join(base, 'resources', 'app.asar'));
+  }
+  candidates.push('/Applications/DeepSeek Harness.app/Contents/Resources/app.asar');
+  if (home) {
+    candidates.push(join(home, 'Applications', 'DeepSeek Harness.app', 'Contents', 'Resources', 'app.asar'));
+  }
+  if (localAppData) {
+    candidates.push(join(localAppData, 'Programs', 'DeepSeek Harness', 'resources', 'app.asar'));
+  }
+  candidates.push(join(programFiles, 'DeepSeek Harness', 'resources', 'app.asar'));
+
+  return candidates.find((p) => existsSync(p)) || null;
+}
+
+function extractAsarSubtree(fd, baseOffset, node, destDir) {
+  if (node?.files) {
+    mkdirSync(destDir, { recursive: true });
+    for (const [entryName, child] of Object.entries(node.files)) {
+      extractAsarSubtree(fd, baseOffset, child, join(destDir, entryName));
+    }
+    return;
+  }
+  if (node && typeof node.size === 'number' && node.offset !== undefined) {
+    mkdirSync(dirname(destDir), { recursive: true });
+    const buf = Buffer.alloc(node.size);
+    if (node.size > 0) {
+      readSync(fd, buf, 0, node.size, baseOffset + Number(node.offset));
+    }
+    writeFileSync(destDir, buf);
+  }
+}
+
+function resolveInstalledDshPackages() {
+  if (cachedDshPackagesDir !== undefined) return cachedDshPackagesDir;
+
+  const asarPath = findInstalledDshAsar();
+  if (!asarPath) {
+    cachedDshPackagesDir = null;
+    return null;
+  }
+
+  let fd;
+  try {
+    fd = openSync(asarPath, 'r');
+    const hdr = Buffer.alloc(16);
+    readSync(fd, hdr, 0, 16, 0);
+    const headerSize = hdr.readUInt32LE(4);
+    const jsonLen = hdr.readUInt32LE(12);
+    const jsonBuf = Buffer.alloc(jsonLen);
+    readSync(fd, jsonBuf, 0, jsonLen, 16);
+    const tree = JSON.parse(jsonBuf.toString('utf8'));
+    const baseOffset = 8 + headerSize;
+
+    const scopeNode = tree?.files?.dsh?.files?.node_modules?.files?.['@deepseek-ai'];
+    if (!scopeNode?.files?.schemastery || !scopeNode?.files?.cordis) {
+      cachedDshPackagesDir = null;
+      return null;
+    }
+
+    extractedDshTempDir = mkdtempSync(join(tmpdir(), 'dsh-tcn-asar-'));
+    const outScopeDir = join(extractedDshTempDir, 'node_modules', '@deepseek-ai');
+    for (const pkgName of ['schemastery', 'cordis', 'cosmokit']) {
+      if (scopeNode.files[pkgName]) {
+        extractAsarSubtree(fd, baseOffset, scopeNode.files[pkgName], join(outScopeDir, pkgName));
+      }
+    }
+    cachedDshPackagesDir = outScopeDir;
+    return cachedDshPackagesDir;
+  } catch {
+    cachedDshPackagesDir = null;
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch {}
+    }
+  }
+}
+
+after(() => {
+  if (extractedDshTempDir) {
+    rmSync(extractedDshTempDir, { recursive: true, force: true });
+    extractedDshTempDir = null;
+  }
+});
 
 // --- Shared lightweight store matching @deepseek-ai/dsh-client-store ---
 function createMockSnapshotStore(initial) {
@@ -680,9 +804,10 @@ test('Host exports thin Cordis contract: volatile policy schema, settings auto:f
 });
 
 test('validates against real installed DSH 0.3.0-rc.4 Schemastery when present', async (t) => {
-  const schemasteryPath = resolve(REAL_DSH_PACKAGES, 'schemastery/lib/index.mjs');
-  if (!existsSync(schemasteryPath)) {
-    t.skip('Installed DSH 0.3.0-rc.4 packages not present in this environment');
+  const dshPackages = resolveInstalledDshPackages();
+  const schemasteryPath = dshPackages ? resolve(dshPackages, 'schemastery/lib/index.mjs') : '';
+  if (!schemasteryPath || !existsSync(schemasteryPath)) {
+    t.skip('Installed DSH app.asar not present in this environment');
     return;
   }
 
@@ -696,9 +821,10 @@ test('validates against real installed DSH 0.3.0-rc.4 Schemastery when present',
 });
 
 test('activates cleanly under real installed DSH 0.3.0-rc.4 Cordis and registers General Notifications settings', async (t) => {
-  const cordisPath = resolve(REAL_DSH_PACKAGES, 'cordis/lib/index.js');
-  if (!existsSync(cordisPath)) {
-    t.skip('Installed DSH 0.3.0-rc.4 Cordis not present in this environment');
+  const dshPackages = resolveInstalledDshPackages();
+  const cordisPath = dshPackages ? resolve(dshPackages, 'cordis/lib/index.js') : '';
+  if (!cordisPath || !existsSync(cordisPath)) {
+    t.skip('Installed DSH app.asar not present in this environment');
     return;
   }
 
@@ -1639,33 +1765,91 @@ test('registered as an installable bundle in profiles/web without double mountin
   assert.equal(typeof loaded.Config, 'function');
   assert.equal(typeof loaded.apply, 'function');
 
-  assert.doesNotThrow(() => loaded.apply({}));
-  assert.doesNotThrow(() => loaded.apply({}, null));
+  assert.doesNotThrow(() => loaded.apply({}, undefined, { autoProvision: false }));
+  assert.doesNotThrow(() => loaded.apply({}, null, { autoProvision: false }));
 });
 
 // ============================================================================
 // 7. End-to-end native-host-first layered notification integration
 // ============================================================================
 
-test('E2E Local Web: turn/end dispatches through real HTTP webServer to native host first, with Browser/Toast fallback', async () => {
+function createMockAckSpawn({ onSpawn, shouldFail = () => false, ackPayload } = {}) {
+  return (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.pid = 42420;
+    child.stdout = new EventEmitter();
+    child.stdout.destroy = () => {};
+    child.stderr = new EventEmitter();
+    child.stderr.destroy = () => {};
+    child.killed = false;
+    child.unreffed = false;
+    child.kill = () => { child.killed = true; };
+    child.unref = () => { child.unreffed = true; };
+
+    onSpawn?.({ cmd, args, opts, child });
+
+    queueMicrotask(() => {
+      if (shouldFail()) {
+        child.stderr.emit('data', Buffer.from('simulated helper failure\n'));
+        child.emit('close', 1, null);
+        return;
+      }
+      const ack =
+        typeof ackPayload === 'function'
+          ? ackPayload({ cmd, args })
+          : {
+              ok: true,
+              mode: 'deliver',
+              found: true,
+              delivered: 1,
+              identifier: 'test-id-1',
+              bundleId: MACOS_NOTIFIER_BUNDLE_ID,
+              pid: child.pid,
+              lingerSeconds: 20,
+            };
+      child.stdout.emit('data', Buffer.from(`${JSON.stringify(ack)}\n`));
+    });
+
+    return child;
+  };
+}
+
+test('E2E Local Web: turn/end dispatches through real HTTP webServer to plugin-owned macOS helper first, with Browser/Toast fallback', async () => {
   const nativeCalls = [];
   let shouldFailNative = false;
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'dsh-tcn-e2e-'));
+  const bundlePaths = getMacOsBundlePaths({ runtimeDir });
 
   const dispatcher = createHostDispatcher({
     platform: 'darwin',
     mode: 'local',
+    runtimeDir,
     env: { PATH: '/usr/bin', HOME: '/Users/tester' },
     existsSync: (p) =>
-      p === '/opt/homebrew/bin/terminal-notifier' ||
-      p === '/Applications/DeepSeek Harness.app' ||
-      p === '/Applications/DeepSeek Harness.app/Contents/Resources/icon.png',
+      p === '/usr/bin/clang' ||
+      p === '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister' ||
+      p === '/Applications/DeepSeek Harness.app/Contents/Resources/icon.icns' ||
+      existsSync(p),
+    copyFileSync: () => {},
     execFileAsync: async (cmd, args) => {
-      nativeCalls.push({ cmd, args });
+      if (cmd === '/usr/bin/clang') {
+        const outIdx = args.indexOf('-o');
+        if (outIdx !== -1 && args[outIdx + 1]) {
+          // Create stub executable marker
+          const { writeFileSync } = await import('node:fs');
+          writeFileSync(args[outIdx + 1], '#!/bin/sh\n', 'utf8');
+        }
+        return { stdout: '', stderr: '' };
+      }
       if (shouldFailNative) {
-        throw new Error('simulated native failure');
+        throw new Error('simulated native fallback failure');
       }
       return { stdout: '', stderr: '' };
     },
+    spawn: createMockAckSpawn({
+      onSpawn: ({ cmd, args, child }) => nativeCalls.push({ cmd, args, child }),
+      shouldFail: () => shouldFailNative,
+    }),
   });
 
   const registeredRoutes = new Map();
@@ -1710,6 +1894,15 @@ test('E2E Local Web: turn/end dispatches through real HTTP webServer to native h
   const origin = `http://127.0.0.1:${port}`;
 
   try {
+    const capsRes = await fetch(`${origin}${API_CAPABILITIES_PATH}`);
+    const capsJson = await capsRes.json();
+    assert.equal(capsJson.available, true);
+    assert.equal(capsJson.preferredProvider, MACOS_NOTIFIER_PROVIDER_ID);
+    assert.equal(capsJson.diagnostics.pluginOwned, true);
+    assert.equal(capsJson.diagnostics.built, true);
+    assert.equal(capsJson.diagnostics.registered, true);
+    assert.equal(capsJson.diagnostics.state, 'ready');
+
     const browserNotifications = [];
     class MockNotification {
       static permission = 'granted';
@@ -1741,16 +1934,17 @@ test('E2E Local Web: turn/end dispatches through real HTTP webServer to native h
     // Wait for initial capability probe
     await waitClaimSettle(40);
 
-    // 1. Unfocused turn/end -> Host native succeeds -> NO duplicate Browser Notification or Toast
+    // 1. Unfocused turn/end -> Plugin-owned macOS helper succeeds -> NO duplicate Browser Notification or Toast
     binding.setEntries([turnEndEntry('completed', { seq: 10, turn: 1 })]);
     h.statusStore.set(new Map([['sess-local', { running: false, completionUnread: true, completionFailed: false }]]));
     await waitClaimSettle(120);
 
     assert.equal(nativeCalls.length, 1);
-    assert.equal(nativeCalls[0].cmd, '/opt/homebrew/bin/terminal-notifier');
-    assert.ok(nativeCalls[0].args.includes('-sender'));
-    assert.ok(nativeCalls[0].args.includes('com.deepseek.dsh'));
+    assert.equal(nativeCalls[0].cmd, bundlePaths.binaryPath);
+    assert.ok(nativeCalls[0].args.includes('--title'));
     assert.ok(nativeCalls[0].args.includes('Local Build'));
+    assert.ok(nativeCalls[0].args.includes('--open'));
+    assert.equal(nativeCalls[0].child.unreffed, true, 'Helper must be detached/unref after ack');
     assert.equal(browserNotifications.length, 0, 'Must not double-notify browser when Host native succeeds');
     assert.equal(h.getNotice().sequence, 0, 'Must not show Toast when Host native succeeds');
 
@@ -1798,6 +1992,7 @@ test('E2E Local Web: turn/end dispatches through real HTTP webServer to native h
     h.dispose();
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
+    rmSync(runtimeDir, { recursive: true, force: true });
   }
 });
 
@@ -1981,84 +2176,344 @@ test('E2E Scenario isolation: Desktop, Remote Web (with local helper & SSH tunne
   pureH.dispose();
 });
 
-test('Native adapters (macOS & Windows) probe capabilities, resolve DSH icons, prevent injection, and degrade gracefully', async () => {
-  // macOS: terminal-notifier -> osascript fallback + safe on run argv
-  const macProviders = probeMacOsProviders({
-    existsSync: (p) => p === '/opt/homebrew/bin/terminal-notifier' || p === '/usr/bin/osascript' || p === '/Applications/DeepSeek Harness.app',
+test('macOS plugin-owned provider builds .app bundle, copies DSH icon.icns, registers via lsregister, caches, and degrades only on failure', async () => {
+  assert.equal(MACOS_NOTIFIER_BUNDLE_ID, 'com.lanterncx.dsh.notifier');
+  const { sourcePath, plistTemplatePath } = getMacOsSourcePaths();
+  assert.ok(existsSync(sourcePath), 'native/macos/dsh-notifier.m must be packaged in plugin');
+  assert.ok(existsSync(plistTemplatePath), 'native/macos/Info.plist.template must be packaged in plugin');
+  const objcSource = readFileSync(sourcePath, 'utf8');
+  assert.ok(objcSource.includes('delivery-not-confirmed'), 'helper must reject unconfirmed deliveries');
+  assert.ok(objcSource.includes('--clear-delivered'), 'helper must support --clear-delivered cleanup');
+  assert.ok(objcSource.includes('item.identifier isEqualToString:self.noteIdentifier'), 'helper must confirm exact noteIdentifier');
+
+  const plistRendered = renderMacOsInfoPlist(readFileSync(plistTemplatePath, 'utf8'), {
+    appName: 'DeepSeek Harness',
+    executableName: 'dsh-notifier',
+    iconFile: 'icon.icns',
+    bundleId: MACOS_NOTIFIER_BUNDLE_ID,
+  });
+  assert.ok(plistRendered.includes(`<string>${MACOS_NOTIFIER_BUNDLE_ID}</string>`));
+  assert.ok(plistRendered.includes('<string>icon.icns</string>'));
+  assert.ok(plistRendered.includes('<key>LSUIElement</key>'));
+
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'dsh-tcn-macos-'));
+  const bundlePaths = getMacOsBundlePaths({ runtimeDir });
+  const execCalls = [];
+  const copiedIcons = [];
+
+  const mockOpts = {
+    runtimeDir,
     env: { PATH: '/usr/bin', HOME: '/Users/dev' },
-  });
-  assert.deepEqual(macProviders.map((p) => p.id), ['macos-terminal-notifier', 'macos-osascript']);
-  assert.ok(buildTerminalNotifierArgs({ title: 'Hi', body: 'Done' }, { useBundleSender: true, bundleId: 'com.deepseek.dsh' }).includes('-sender'));
-  const osaArgs = buildOsascriptArgs({ title: 'Quote " $(id)', body: 'Body' });
-  assert.equal(osaArgs[1], 'on run argv');
-  assert.ok(!osaArgs.slice(0, 6).join('\n').includes('id'));
-
-  const macRes = await sendMacOsNotification(
-    { title: 'Done', body: 'ok' },
-    {
-      providers: macProviders,
-      execFileAsync: async (cmd) => {
-        if (cmd.includes('terminal-notifier')) throw new Error('boom');
-        return { stdout: '', stderr: '' };
-      },
+    existsSync: (p) =>
+      p === '/usr/bin/clang' ||
+      p === '/usr/bin/codesign' ||
+      p === '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister' ||
+      p === '/Applications/DeepSeek Harness.app/Contents/Resources/icon.icns' ||
+      existsSync(p),
+    statSync: (p) =>
+      p.endsWith('icon.icns') ? { size: 524779, mtimeMs: 1700000000 } : { size: 1, mtimeMs: 1 },
+    copyFileSync: (src, dst) => {
+      copiedIcons.push({ src, dst });
     },
-  );
-  assert.equal(macRes.ok, true);
-  assert.equal(macRes.provider, 'macos-osascript');
+    execFileAsync: async (cmd, args) => {
+      execCalls.push({ cmd, args });
+      if (cmd === '/usr/bin/clang') {
+        const outIdx = args.indexOf('-o');
+        const { writeFileSync } = await import('node:fs');
+        writeFileSync(args[outIdx + 1], 'binary-stub', 'utf8');
+      }
+      return { stdout: '', stderr: '' };
+    },
+  };
 
-  // Windows: WinRT Toast (with DSH appLogoOverride icon) -> WinForms Balloon fallback + UTF-16LE EncodedCommand
+  try {
+    // 1. First run builds binary, copies icon.icns, writes Info.plist, signs, and calls lsregister
+    const first = await ensureMacOsNotifierReady(mockOpts);
+    assert.equal(first.ok, true);
+    assert.equal(first.rebuilt, true);
+    assert.equal(first.registered, true);
+    assert.equal(first.hasIcon, true);
+    assert.equal(first.iconSource, 'dsh-app-icns');
+    assert.equal(copiedIcons.length, 1);
+    assert.equal(copiedIcons[0].src, '/Applications/DeepSeek Harness.app/Contents/Resources/icon.icns');
+    assert.equal(copiedIcons[0].dst, bundlePaths.iconDestPath);
+    assert.ok(execCalls.some((c) => c.cmd === '/usr/bin/clang' && c.args.includes('-framework') && c.args.includes('Cocoa')));
+    assert.ok(execCalls.some((c) => c.cmd.endsWith('/lsregister') && c.args.includes(bundlePaths.appBundlePath)));
+    assert.ok(existsSync(bundlePaths.plistPath));
+    assert.ok(existsSync(bundlePaths.manifestPath));
+
+    // 2. Second run hits manifest cache and skips recompilation
+    const callCountBefore = execCalls.length;
+    const second = await ensureMacOsNotifierReady(mockOpts);
+    assert.equal(second.ok, true);
+    assert.equal(second.rebuilt, false);
+    assert.equal(second.reason, 'cached');
+    assert.equal(execCalls.length, callCountBefore);
+
+    // 3. Provider probing prioritizes plugin-owned macos-dsh-notifier, with no terminal-notifier
+    const providers = probeMacOsProviders({
+      ...mockOpts,
+      existsSync: (p) => p === '/usr/bin/osascript' || mockOpts.existsSync(p),
+    });
+    assert.deepEqual(providers.map((p) => p.id), [MACOS_NOTIFIER_PROVIDER_ID, 'macos-osascript']);
+    assert.equal(providers[0].pluginOwned, true);
+    assert.equal(providers[0].registered, true);
+    assert.equal(providers[1].fallback, true);
+
+    // 4. Arg sanitization rejects non-http(s) URLs
+    const safeArgs = buildMacOsNotifierArgs({ title: 'Hi', body: 'Done', url: 'http://127.0.0.1:4407/s/1' });
+    assert.ok(safeArgs.includes('--open'));
+    assert.ok(safeArgs.includes('http://127.0.0.1:4407/s/1'));
+    const unsafeArgs = buildMacOsNotifierArgs({ title: 'Hi', body: 'Done', url: 'file:///etc/passwd' });
+    assert.ok(!unsafeArgs.includes('--open'));
+
+    // 5. Fallback to osascript ONLY when plugin-owned helper fails or returns delivery-not-confirmed
+    const osaArgs = buildOsascriptArgs({ title: 'Quote " $(id)', body: 'Body' });
+    assert.equal(osaArgs[1], 'on run argv');
+    assert.ok(!osaArgs.slice(0, 6).join('\n').includes('id'));
+
+    const unconfirmedRes = await sendMacOsNotification(
+      { title: 'Done', body: 'ok' },
+      {
+        ...mockOpts,
+        providers,
+        spawn: createMockAckSpawn({
+          ackPayload: () => ({
+            ok: false,
+            mode: 'deliver',
+            found: false,
+            delivered: 2,
+            identifier: 'new-id',
+            bundleId: MACOS_NOTIFIER_BUNDLE_ID,
+            pid: 42420,
+            lingerSeconds: 0,
+            error: 'delivery-not-confirmed',
+          }),
+        }),
+        execFileAsync: async () => ({ stdout: '', stderr: '' }),
+      },
+    );
+    assert.equal(unconfirmedRes.ok, true);
+    assert.equal(unconfirmedRes.provider, 'macos-osascript');
+    assert.equal(unconfirmedRes.fallbackUsed, true);
+    assert.ok(unconfirmedRes.fallbackReason.includes('delivery-not-confirmed'));
+
+    // 6. clearMacOsDeliveredNotifications invokes --clear-delivered and --remove cleanly
+    const clearCalls = [];
+    const cleared = await clearMacOsDeliveredNotifications({
+      ...mockOpts,
+      spawn: createMockAckSpawn({
+        onSpawn: ({ args }) => clearCalls.push(args),
+        ackPayload: () => ({ ok: true, mode: 'clear-delivered', removed: 2, bundleId: MACOS_NOTIFIER_BUNDLE_ID }),
+      }),
+    });
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.removed, 2);
+    assert.deepEqual(clearCalls[0], ['--clear-delivered']);
+
+    const removedOne = await clearMacOsDeliveredNotifications({
+      ...mockOpts,
+      identifier: 'dsh-test-id',
+      spawn: createMockAckSpawn({
+        onSpawn: ({ args }) => clearCalls.push(args),
+        ackPayload: () => ({ ok: true, mode: 'remove', removed: 1, bundleId: MACOS_NOTIFIER_BUNDLE_ID }),
+      }),
+    });
+    assert.equal(removedOne.ok, true);
+    assert.equal(removedOne.removed, 1);
+    assert.deepEqual(clearCalls[1], ['--remove', 'dsh-test-id']);
+  } finally {
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
+
+test('Windows plugin-owned provider registers AUMID + Start Menu shortcut, sends WinRT Toast via packaged scripts, and degrades gracefully', async () => {
+  const { registerScriptPath, toastScriptPath, balloonScriptPath } = getWindowsScriptPaths();
+  assert.ok(existsSync(registerScriptPath), 'native/windows/register-aumid.ps1 must be packaged');
+  assert.ok(existsSync(toastScriptPath), 'native/windows/send-toast.ps1 must be packaged');
+  assert.ok(existsSync(balloonScriptPath), 'native/windows/send-balloon.ps1 must be packaged');
+
+  const registerPs = readFileSync(registerScriptPath, 'utf8');
+  assert.ok(registerPs.includes('AppUserModelId'));
+  assert.ok(registerPs.includes('System.AppUserModel.ID'));
+  assert.ok(registerPs.includes('IPropertyStore'));
+
+  const toastPs = readFileSync(toastScriptPath, 'utf8');
+  assert.ok(toastPs.includes('ToastNotificationManager'));
+  assert.ok(toastPs.includes('appLogoOverride'));
+  assert.ok(toastPs.includes('CreateTextNode'));
+  assert.ok(toastPs.includes('activationType'));
+
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'dsh-tcn-win-'));
   const psPath = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
-  const winProviders = probeWindowsProviders({
-    existsSync: (p) => p === psPath,
-    env: { SystemRoot: 'C:\\Windows' },
-  });
-  assert.deepEqual(winProviders.map((p) => p.id), ['windows-winrt-toast', 'windows-winforms-balloon']);
-  const winIcon = 'C:\\Users\\dev\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\icon.png';
-  assert.equal(
-    resolveDshIconPath({ platform: 'win32', homeDir: 'C:\\Users\\dev', env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' }, existsSync: (p) => p === winIcon }),
-    winIcon,
-  );
-  const { args: winArgs, env: winEnv } = buildWindowsPowerShellInvocation(
-    'windows-winrt-toast',
-    { title: 'Done; calc', body: 'Body' },
-    { baseEnv: {}, iconPath: winIcon },
-  );
-  const decodedPs = Buffer.from(winArgs[5], 'base64').toString('utf16le');
-  assert.ok(decodedPs.includes('appLogoOverride'));
-  assert.ok(!decodedPs.includes('calc'));
-  assert.equal(winEnv.DSH_NOTIFY_ICON, winIcon);
+  const winPngIcon = 'C:\\Users\\dev\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\icon.png';
+  const winIcoIcon = 'C:\\Users\\dev\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\app.ico';
+  const shortcutPath = 'C:\\Users\\dev\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\DeepSeek Harness Notifier.lnk';
+  const psCalls = [];
 
-  let winAttempt = 0;
-  const winRes = await sendWindowsNotification(
-    { title: 'Done', body: 'ok' },
-    {
-      providers: winProviders,
-      iconPath: winIcon,
-      execFileAsync: async () => {
-        winAttempt += 1;
-        if (winAttempt === 1) throw new Error('WinRT blocked');
-        return { stdout: '', stderr: '' };
-      },
+  const winOpts = {
+    runtimeDir,
+    homeDir: 'C:\\Users\\dev',
+    env: {
+      SystemRoot: 'C:\\Windows',
+      LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local',
+      APPDATA: 'C:\\Users\\dev\\AppData\\Roaming',
     },
-  );
-  assert.equal(winRes.ok, true);
-  assert.equal(winRes.provider, 'windows-winforms-balloon');
+    existsSync: (p) => p === psPath || p === winPngIcon || p === winIcoIcon || p === shortcutPath || existsSync(p),
+    execFileAsync: async (cmd, args, opts) => {
+      psCalls.push({ cmd, args, env: opts?.env });
+      if (args.includes(registerScriptPath)) {
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            registryOk: true,
+            aumid: WINDOWS_PLUGIN_AUMID,
+            registryPath: `HKCU:\\Software\\Classes\\AppUserModelId\\${WINDOWS_PLUGIN_AUMID}`,
+            shortcutPath,
+            shortcutAumidSet: true,
+            iconPath: opts?.env?.DSH_NOTIFY_SHORTCUT_ICON || '',
+            error: null,
+          }),
+          stderr: '',
+        };
+      }
+      return {
+        stdout: JSON.stringify({ ok: true, aumid: WINDOWS_PLUGIN_AUMID, usedIcon: true, hasActionUrl: true }),
+        stderr: '',
+      };
+    },
+  };
 
-  // SSH host auto-disable + public capability strips local icon path
-  const sshCaps = probeHostCapabilities({
-    platform: 'darwin',
-    env: { SSH_CONNECTION: '1.2.3.4 1111 5.6.7.8 22', PATH: '/usr/bin' },
-    existsSync: () => true,
-  });
-  assert.equal(sshCaps.available, false);
-  assert.equal(sshCaps.reason, 'remote-host-session');
+  try {
+    // 1. DSH Desktop with both app.ico & icon.png: .ico for shortcut/AUMID, .png for WinRT Toast
+    assert.equal(resolveWindowsShortcutIcon(winOpts)?.path, winIcoIcon);
+    assert.equal(resolveWindowsToastIcon(winOpts)?.path, winPngIcon);
+    assert.equal(resolveDshIconPath({ platform: 'win32', ...winOpts }), winPngIcon);
 
-  const localCaps = probeHostCapabilities({
-    platform: 'darwin',
-    env: { PATH: '/usr/bin' },
-    existsSync: (p) => p === '/usr/bin/osascript' || p === '/Applications/DeepSeek Harness.app/Contents/Resources/icon.png',
-  });
-  const pubCaps = toPublicCapabilities(localCaps);
-  assert.equal(pubCaps.hasDshIcon, true);
-  assert.equal('iconPath' in pubCaps, false);
+    // 1b. Incomplete registration (shortcutAumidSet: false) must NOT be treated as ready or cached
+    const badReg = await ensureWindowsNotifierReady({
+      ...winOpts,
+      execFileAsync: async () => ({
+        stdout: JSON.stringify({
+          ok: false,
+          registryOk: true,
+          shortcutAumidSet: false,
+          aumid: WINDOWS_PLUGIN_AUMID,
+          shortcutPath,
+          error: 'Start Menu shortcut AUMID setup failed: COM access denied',
+        }),
+        stderr: '',
+      }),
+    });
+    assert.equal(badReg.ok, false);
+    assert.equal(badReg.registered, false);
+    assert.equal(badReg.shortcutAumidSet, false);
+    assert.equal(badReg.state, 'degraded');
+    assert.ok(badReg.error.includes('COM access denied'));
+    assert.equal(existsSync(join(runtimeDir, 'windows-registration.json')), false, 'Failed registration must not cache ready manifest');
+
+    // 2. Auto-registration invokes register-aumid.ps1 with .ico shortcut icon + plugin AUMID and caches
+    const regInv = buildWindowsRegistrationInvocation(winOpts);
+    assert.ok(regInv.args.includes('-File'));
+    assert.ok(regInv.args.includes(registerScriptPath));
+    assert.equal(regInv.env.DSH_NOTIFY_AUMID, WINDOWS_PLUGIN_AUMID);
+    assert.equal(regInv.env.DSH_NOTIFY_SHORTCUT_ICON, winIcoIcon);
+
+    const reg1 = await ensureWindowsNotifierReady(winOpts);
+    assert.equal(reg1.ok, true);
+    assert.equal(reg1.registered, true);
+    assert.equal(reg1.registryOk, true);
+    assert.equal(reg1.shortcutAumidSet, true);
+    assert.equal(reg1.aumid, WINDOWS_PLUGIN_AUMID);
+    assert.equal(reg1.hasIcon, true);
+    assert.equal(psCalls.length, 1);
+    assert.equal(psCalls[0].env.DSH_NOTIFY_SHORTCUT_ICON, winIcoIcon);
+
+    const reg2 = await ensureWindowsNotifierReady(winOpts);
+    assert.equal(reg2.ok, true);
+    assert.equal(reg2.reason, 'cached');
+    assert.equal(psCalls.length, 1, 'Cached Windows registration must not re-run PowerShell');
+
+    // 3. Probing reports plugin-owned windows-dsh-toast first
+    const winProviders = probeWindowsProviders({ ...winOpts, windowsStatus: reg1 });
+    assert.deepEqual(winProviders.map((p) => p.id), [WINDOWS_TOAST_PROVIDER_ID, 'windows-winforms-balloon']);
+    assert.equal(winProviders[0].pluginOwned, true);
+    assert.equal(winProviders[0].registered, true);
+    assert.equal(winProviders[0].aumid, WINDOWS_PLUGIN_AUMID);
+
+    // 4. Invocation passes payload strictly via env (.png for WinRT Toast, .ico for WinForms Balloon)
+    const { args: winArgs, env: winEnv } = buildWindowsPowerShellInvocation(
+      WINDOWS_TOAST_PROVIDER_ID,
+      { title: 'Done; calc', body: 'Body', url: 'http://127.0.0.1:4407/s/1' },
+      { ...winOpts, baseEnv: {}, aumid: WINDOWS_PLUGIN_AUMID },
+    );
+    assert.ok(winArgs.includes(toastScriptPath));
+    assert.ok(!winArgs.join(' ').includes('calc'));
+    assert.equal(winEnv.DSH_NOTIFY_TITLE, 'Done; calc');
+    assert.equal(winEnv.DSH_NOTIFY_ICON, winPngIcon);
+    assert.equal(winEnv.DSH_NOTIFY_AUMID, WINDOWS_PLUGIN_AUMID);
+    assert.equal(winEnv.DSH_NOTIFY_URL, 'http://127.0.0.1:4407/s/1');
+
+    const { env: balloonEnv } = buildWindowsPowerShellInvocation(
+      'windows-winforms-balloon',
+      { title: 'Done', body: 'Body' },
+      { ...winOpts, baseEnv: {} },
+    );
+    assert.equal(balloonEnv.DSH_NOTIFY_ICON, winIcoIcon);
+
+    // 5. Primary WinRT Toast succeeds with registered AUMID and .png icon
+    const toastRes = await sendWindowsNotification(
+      { title: 'Done', body: 'ok', url: 'http://127.0.0.1:4407/s/1' },
+      { ...winOpts, providers: winProviders },
+    );
+    assert.equal(toastRes.ok, true);
+    assert.equal(toastRes.provider, WINDOWS_TOAST_PROVIDER_ID);
+    assert.equal(toastRes.pluginOwned, true);
+    assert.equal(toastRes.fallbackUsed, false);
+    assert.equal(toastRes.aumid, WINDOWS_PLUGIN_AUMID);
+    assert.equal(toastRes.usedIcon, true);
+    assert.equal(psCalls.at(-1).env.DSH_NOTIFY_ICON, winPngIcon);
+
+    // 6. WinRT Toast failure falls back to WinForms balloon with fallbackUsed: true
+    let winAttempt = 0;
+    const winFallback = await sendWindowsNotification(
+      { title: 'Done', body: 'ok' },
+      {
+        ...winOpts,
+        providers: winProviders,
+        execFileAsync: async () => {
+          winAttempt += 1;
+          if (winAttempt === 1) throw new Error('WinRT blocked');
+          return { stdout: '{"ok":true,"provider":"windows-winforms-balloon","usedIcon":true}', stderr: '' };
+        },
+      },
+    );
+    assert.equal(winFallback.ok, true);
+    assert.equal(winFallback.provider, 'windows-winforms-balloon');
+    assert.equal(winFallback.fallbackUsed, true);
+
+    // 7. SSH host auto-disable + public capabilities strip local iconPath and include diagnostics
+    const sshCaps = probeHostCapabilities({
+      platform: 'darwin',
+      env: { SSH_CONNECTION: '1.2.3.4 1111 5.6.7.8 22', PATH: '/usr/bin' },
+      existsSync: () => true,
+    });
+    assert.equal(sshCaps.available, false);
+    assert.equal(sshCaps.reason, 'remote-host-session');
+    assert.equal(sshCaps.diagnostics.state, 'skipped');
+
+    const localCaps = probeHostCapabilities({
+      platform: 'win32',
+      ...winOpts,
+      providerSetup: reg1,
+    });
+    const pubCaps = toPublicCapabilities(localCaps);
+    assert.equal(pubCaps.hasDshIcon, true);
+    assert.equal(pubCaps.preferredProvider, WINDOWS_TOAST_PROVIDER_ID);
+    assert.equal(pubCaps.diagnostics.state, 'ready');
+    assert.equal(pubCaps.diagnostics.registered, true);
+    assert.equal('iconPath' in pubCaps, false);
+  } finally {
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
 });
