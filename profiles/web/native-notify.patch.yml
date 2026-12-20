@@ -1,0 +1,3 @@
+- insert:
+    - id: native-notify
+      name: ../../plugins/native-notify/index.mjs

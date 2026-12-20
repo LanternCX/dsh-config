@@ -1,0 +1,24 @@
+{
+  "name": "dsh-plugin-native-notify",
+  "version": "0.1.0",
+  "description": "Layered local native OS notification adapter (macOS & Windows) for DSH Web",
+  "private": true,
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.js",
+    "./router": "./lib/router.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  }
+}
