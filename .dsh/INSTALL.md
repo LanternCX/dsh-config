@@ -17,11 +17,10 @@
    - `profiles/web/cordis.patch.yml`
    - `plugins/memory/{package.json,index.mjs,client.js,cordis.patch.yml}`
    - `plugins/message-edit-rewind/{package.json,index.mjs,client.js,cordis.patch.yml}`
-   - `plugins/task-completion-notify/{package.json,index.mjs,client.js,cordis.patch.yml}` 以及其 `native/` 目录下的全部运行文件：
-     - `native/{protocol.mjs,capabilities.mjs,dispatcher.mjs,http.mjs}`
-     - `native/adapters/{macos.mjs,windows.mjs}`
+   - `plugins/task-completion-notify/{package.json,index.mjs,client.js,cordis.patch.yml}` 以及其 `native/` 目录下的运行文件：
+     - `native/{macos.mjs,windows.mjs}`
      - `native/macos/{dsh-notifier.m,Info.plist.template}`
-     - `native/windows/{register-aumid.ps1,send-toast.ps1,send-balloon.ps1}`
+     - `native/windows/{register-aumid.ps1,send-toast.ps1}`
    网络受限或已克隆仓库时可直接使用本地文件。
 2. 找到当前服务的 DSH CLI 和 `${DSH_HOME:-$HOME/.dsh}/profiles/web`。确认目录存在，备份其中的 `package.json`、`cordis.patch.yml` 和已有锁文件到仓库外。若版本不同，先确认官方插件与当前版本兼容，避免混装。
 3. 安装官方插件并同步 `dsh.profile.bundles`：
