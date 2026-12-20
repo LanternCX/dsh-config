@@ -3,7 +3,8 @@
   "private": true,
   "dependencies": {
     "@deepseek-ai/dsh-client-ui-sidechat": "0.3.0-rc.4",
-    "dsh-plugin-local-memory": "file:../../plugins/memory"
+    "dsh-plugin-local-memory": "file:../../plugins/memory",
+    "dsh-plugin-task-completion-notify": "file:../../plugins/task-completion-notify"
   },
   "dsh": {
     "profile": {
@@ -14,7 +15,8 @@
         "@deepseek-ai/dsh-experimental-forge-bundle",
         "@deepseek-ai/dsh-session-auto-resume",
         "@deepseek-ai/dsh-client-ui-sidechat",
-        "dsh-plugin-local-memory"
+        "dsh-plugin-local-memory",
+        "dsh-plugin-task-completion-notify"
       ]
     }
   }

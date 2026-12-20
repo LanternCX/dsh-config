@@ -1,0 +1,3 @@
+- insert:
+    - id: task-completion-notify
+      name: ../../plugins/task-completion-notify/index.mjs

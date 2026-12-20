@@ -1,0 +1,3 @@
+- insert:
+    - id: task-completion-notify
+      name: dsh-plugin-task-completion-notify
