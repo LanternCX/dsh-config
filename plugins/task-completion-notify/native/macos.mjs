@@ -11,7 +11,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_PATH = path.join(DIR, 'macos', 'dsh-notifier.m');
 const PLIST_TEMPLATE = path.join(DIR, 'macos', 'Info.plist.template');
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
-const BUNDLE_ID = 'com.lanterncx.dsh.notifier';
+const BUNDLE_ID = 'com.lanterncx.dsh.web-notifier';
 const APP_NAME = 'DeepSeek Harness';
 const EXEC_NAME = 'dsh-notifier';
 
@@ -59,7 +59,8 @@ export async function ensureMacosHelper(options = {}) {
   const run = options.execFile ?? ((cmd, args, opts) => execFileAsync(cmd, args, opts));
   const binMtime = mtimeMs(paths.binaryPath);
   const srcMtime = Math.max(mtimeMs(SOURCE_PATH), mtimeMs(PLIST_TEMPLATE));
-  if (binMtime > 0 && binMtime >= srcMtime) return paths;
+  const plistOk = fs.existsSync(paths.plistPath) && fs.readFileSync(paths.plistPath, 'utf8').includes(BUNDLE_ID);
+  if (binMtime > 0 && binMtime >= srcMtime && plistOk) return paths;
 
   fs.mkdirSync(paths.macOSDir, { recursive: true });
   fs.mkdirSync(paths.resourcesDir, { recursive: true });
@@ -75,7 +76,7 @@ export async function ensureMacosHelper(options = {}) {
     .replaceAll('{{VERSION}}', '0.1.0');
   fs.writeFileSync(paths.plistPath, plist, 'utf8');
 
-  await run('/usr/bin/clang', ['-fobjc-arc', '-framework', 'Cocoa', SOURCE_PATH, '-o', paths.binaryPath], { timeout: 30000 });
+  await run('/usr/bin/clang', ['-fobjc-arc', '-framework', 'Cocoa', '-framework', 'UserNotifications', SOURCE_PATH, '-o', paths.binaryPath], { timeout: 30000 });
   fs.chmodSync(paths.binaryPath, 0o755);
   try { await run('/usr/bin/codesign', ['--force', '--sign', '-', paths.appDir], { timeout: 15000 }); } catch { /* best effort */ }
   try { await run(LSREGISTER, ['-f', paths.appDir], { timeout: 10000 }); } catch { /* best effort */ }
@@ -112,7 +113,8 @@ export async function sendMacosNotification(payload, options = {}) {
       resolve(result);
     };
     const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* ignore */ }
+      child.stdout?.destroy?.();
+      child.unref?.();
       done({ ok: false, error: 'macos-ack-timeout' });
     }, options.ackTimeoutMs ?? 5000);
 
@@ -122,7 +124,8 @@ export async function sendMacosNotification(payload, options = {}) {
       if (nl === -1) return;
       try {
         const ack = JSON.parse(buf.slice(0, nl));
-        done(ack?.ok ? { ok: true } : { ok: false, error: ack?.error || 'macos-delivery-failed' });
+        const visible = ack?.ok === true && ack?.authorized === true && ack?.alertEnabled === true;
+        done(visible ? { ok: true } : { ok: false, error: ack?.error || 'macos-not-authorized' });
       } catch {
         done({ ok: false, error: 'macos-invalid-ack' });
       }

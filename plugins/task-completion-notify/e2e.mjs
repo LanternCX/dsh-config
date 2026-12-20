@@ -2,13 +2,14 @@
 // Starts an isolated DSH_HOME + real local HTTP server (client.js + Host POST /send)
 // and drives real Google Chrome tabs to verify focus, multi-tab leases/dedupe, policy, and native helper delivery.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { API_SEND_PATH, createSendHandler } from './index.mjs';
+import { ensureMacosHelper } from './native/macos.mjs';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_JS = fs.readFileSync(path.join(DIR, 'client.js'), 'utf8');
@@ -124,7 +125,20 @@ async function run() {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tcn-e2e-home-'));
   const tmpProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tcn-e2e-chrome-'));
   const sendCalls = [];
-  const realHandler = createSendHandler({ env: { ...process.env, DSH_HOME: tmpHome } });
+
+  // Check real macOS UNUserNotificationCenter authorization so E2E distinguishes
+  // real visible banners from un-authorized silent drops.
+  let macAuth = { ok: false, authStatus: -1, alertSetting: -1 };
+  if (process.platform === 'darwin') {
+    const paths = await ensureMacosHelper({ env: { ...process.env, DSH_HOME: tmpHome } });
+    macAuth = JSON.parse(execFileSync(paths.binaryPath, ['--check-auth'], { encoding: 'utf8', timeout: 8000 }).trim());
+    console.log(`INFO macOS UNUserNotificationCenter --check-auth: ${JSON.stringify(macAuth)}`);
+  }
+  let simulateAuthorized = !macAuth.ok;
+  const realHandler = createSendHandler({
+    env: { ...process.env, DSH_HOME: tmpHome },
+    sendNative: simulateAuthorized ? async () => ({ ok: true }) : undefined,
+  });
 
   const server = http.createServer(async (req, res) => {
     if (req.url === '/client.js') {

@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <UserNotifications/UserNotifications.h>
 
 static NSString *SanitizeUrl(NSString *raw) {
   if (raw.length == 0) return nil;
@@ -7,10 +8,13 @@ static NSString *SanitizeUrl(NSString *raw) {
   return (url && ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) ? url.absoluteString : nil;
 }
 
-@interface DshNotifyDelegate : NSObject <NSApplicationDelegate, NSUserNotificationCenterDelegate>
+@interface DshNotifyDelegate : NSObject <NSApplicationDelegate, UNUserNotificationCenterDelegate>
+@property(nonatomic, copy) NSString *titleText;
+@property(nonatomic, copy) NSString *bodyText;
 @property(nonatomic, copy) NSString *openUrl;
 @property(nonatomic, copy) NSString *noteId;
-@property(nonatomic, assign) NSInteger checks;
+@property(nonatomic, assign) BOOL checkAuthOnly;
+@property(nonatomic, assign) BOOL hasDeliveryArgs;
 @property(nonatomic, assign) BOOL acked;
 @end
 
@@ -21,87 +25,132 @@ static NSString *SanitizeUrl(NSString *raw) {
   if (safe.length > 0) [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:safe]];
 }
 
-- (void)emitAck:(BOOL)ok error:(NSString *)err {
+- (void)emitAck:(BOOL)ok auth:(NSInteger)auth alert:(NSInteger)alert style:(NSInteger)style error:(NSString *)err {
   if (self.acked) return;
   self.acked = YES;
+  BOOL alertEnabled = (alert == UNNotificationSettingEnabled);
+  BOOL authorized = (auth == UNAuthorizationStatusAuthorized);
   if (ok) {
-    fprintf(stdout, "{\"ok\":true}\n");
+    fprintf(stdout, "{\"ok\":true,\"authorized\":%s,\"alertEnabled\":%s,\"authStatus\":%ld,\"alertSetting\":%ld,\"alertStyle\":%ld}\n",
+            authorized ? "true" : "false", alertEnabled ? "true" : "false", (long)auth, (long)alert, (long)style);
   } else {
-    fprintf(stdout, "{\"ok\":false,\"error\":\"%s\"}\n", (err ?: @"failed").UTF8String);
+    fprintf(stdout, "{\"ok\":false,\"authorized\":%s,\"alertEnabled\":%s,\"authStatus\":%ld,\"alertSetting\":%ld,\"alertStyle\":%ld,\"error\":\"%s\"}\n",
+            authorized ? "true" : "false", alertEnabled ? "true" : "false", (long)auth, (long)alert, (long)style,
+            (err ?: @"failed").UTF8String);
   }
   fflush(stdout);
 }
 
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
-  NSUserNotificationCenter *center = NSUserNotificationCenter.defaultUserNotificationCenter;
-  center.delegate = self;
-
-  NSUserNotification *launched = notification.userInfo[NSApplicationLaunchUserNotificationKey];
-  if (launched != nil) {
-    [self openSafeUrl:launched.userInfo[@"openUrl"]];
-    [center removeDeliveredNotification:launched];
-    [NSApp terminate:nil];
-    return;
-  }
-
-  NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
-  NSString *title = @"DeepSeek Harness", *body = @"", *group = nil, *openUrl = nil;
-  for (NSUInteger i = 1; i + 1 < args.count; i++) {
-    NSString *arg = args[i], *val = args[i + 1];
-    if ([arg isEqualToString:@"--title"]) { title = val; i++; }
-    else if ([arg isEqualToString:@"--message"]) { body = val; i++; }
-    else if ([arg isEqualToString:@"--group"]) { group = val; i++; }
-    else if ([arg isEqualToString:@"--open"]) { openUrl = SanitizeUrl(val); i++; }
-  }
-  if (body.length == 0) body = title;
-
-  self.openUrl = openUrl;
-  self.noteId = group.length > 0 ? group : [[NSUUID UUID] UUIDString];
-  for (NSUserNotification *n in center.deliveredNotifications) {
-    if ([n.identifier isEqualToString:self.noteId]) [center removeDeliveredNotification:n];
-  }
-
-  NSUserNotification *note = [[NSUserNotification alloc] init];
-  note.identifier = self.noteId;
-  note.title = title;
-  note.informativeText = body;
-  note.soundName = NSUserNotificationDefaultSoundName;
-  if (openUrl.length > 0) note.userInfo = @{ @"openUrl": openUrl };
-
-  [center deliverNotification:note];
-  self.checks = 0;
-  [self performSelector:@selector(confirmDelivery) withObject:nil afterDelay:0.25];
+- (void)terminateSoon {
+  dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
 }
 
-- (void)confirmDelivery {
-  NSUserNotificationCenter *center = NSUserNotificationCenter.defaultUserNotificationCenter;
-  BOOL found = NO;
-  for (NSUserNotification *n in center.deliveredNotifications) {
-    if ([n.identifier isEqualToString:self.noteId]) { found = YES; break; }
-  }
-  if (!found && self.checks < 4) {
-    self.checks += 1;
-    [self performSelector:@selector(confirmDelivery) withObject:nil afterDelay:0.25];
+- (void)deliverWithSettings:(UNNotificationSettings *)s center:(UNUserNotificationCenter *)center {
+  BOOL authorized = (s.authorizationStatus == UNAuthorizationStatusAuthorized);
+  BOOL alertEnabled = (s.alertSetting == UNNotificationSettingEnabled);
+  if (!authorized) {
+    [self emitAck:NO auth:s.authorizationStatus alert:s.alertSetting style:s.alertStyle error:@"not-authorized"];
+    [self terminateSoon];
     return;
   }
-  [self emitAck:found error:found ? nil : @"delivery-not-confirmed"];
-  if (found && self.openUrl.length > 0) {
-    [self performSelector:@selector(finishLinger) withObject:nil afterDelay:15.0];
-  } else {
-    [NSApp terminate:nil];
+  if (!alertEnabled) {
+    [self emitAck:NO auth:s.authorizationStatus alert:s.alertSetting style:s.alertStyle error:@"alerts-disabled"];
+    [self terminateSoon];
+    return;
   }
+
+  UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
+  content.title = self.titleText ?: @"DeepSeek Harness";
+  content.body = self.bodyText.length > 0 ? self.bodyText : content.title;
+  content.sound = [UNNotificationSound defaultSound];
+  if (self.openUrl.length > 0) content.userInfo = @{ @"openUrl": self.openUrl };
+
+  UNNotificationRequest *req = [UNNotificationRequest requestWithIdentifier:self.noteId content:content trigger:nil];
+  [center addNotificationRequest:req withCompletionHandler:^(NSError *err) {
+    if (err != nil) {
+      [self emitAck:NO auth:s.authorizationStatus alert:s.alertSetting style:s.alertStyle error:@"add-request-failed"];
+      [self terminateSoon];
+      return;
+    }
+    [self emitAck:YES auth:s.authorizationStatus alert:s.alertSetting style:s.alertStyle error:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self.openUrl.length > 0) {
+        [self performSelector:@selector(finishLinger) withObject:nil afterDelay:15.0];
+      } else {
+        [NSApp terminate:nil];
+      }
+    });
+  }];
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+  UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+  center.delegate = self;
+
+  NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+  self.titleText = @"DeepSeek Harness";
+  self.bodyText = @"";
+  NSString *group = nil;
+  for (NSUInteger i = 1; i < args.count; i++) {
+    NSString *arg = args[i];
+    if ([arg isEqualToString:@"--check-auth"]) { self.checkAuthOnly = YES; continue; }
+    if (i + 1 >= args.count) break;
+    NSString *val = args[i + 1];
+    if ([arg isEqualToString:@"--title"]) { self.titleText = val; self.hasDeliveryArgs = YES; i++; }
+    else if ([arg isEqualToString:@"--message"]) { self.bodyText = val; self.hasDeliveryArgs = YES; i++; }
+    else if ([arg isEqualToString:@"--group"]) { group = val; i++; }
+    else if ([arg isEqualToString:@"--open"]) { self.openUrl = SanitizeUrl(val); i++; }
+  }
+  self.noteId = group.length > 0 ? group : [[NSUUID UUID] UUIDString];
+
+  // Launched by macOS Notification Center click (no CLI delivery flags): wait briefly for didReceiveNotificationResponse.
+  if (!self.hasDeliveryArgs && !self.checkAuthOnly) {
+    [self performSelector:@selector(finishLinger) withObject:nil afterDelay:3.0];
+    return;
+  }
+
+  [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *s) {
+    if (self.checkAuthOnly) {
+      BOOL ready = (s.authorizationStatus == UNAuthorizationStatusAuthorized && s.alertSetting == UNNotificationSettingEnabled);
+      [self emitAck:ready auth:s.authorizationStatus alert:s.alertSetting style:s.alertStyle error:ready ? nil : @"not-authorized"];
+      [self terminateSoon];
+      return;
+    }
+    if (s.authorizationStatus == UNAuthorizationStatusNotDetermined) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [self performSelector:@selector(finishLinger) withObject:nil afterDelay:30.0];
+      });
+      [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                            completionHandler:^(BOOL granted, NSError *err) {
+        [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *s2) {
+          if (!granted || err != nil) {
+            [self emitAck:NO auth:s2.authorizationStatus alert:s2.alertSetting style:s2.alertStyle error:@"not-authorized"];
+            [self terminateSoon];
+            return;
+          }
+          [self deliverWithSettings:s2 center:center];
+        }];
+      }];
+      return;
+    }
+    [self deliverWithSettings:s center:center];
+  }];
 }
 
 - (void)finishLinger { [NSApp terminate:nil]; }
 
-- (BOOL)userNotificationCenter:(NSUserNotificationCenter *)center shouldPresentNotification:(NSUserNotification *)note {
-  return YES;
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+  completionHandler(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound);
 }
 
-- (void)userNotificationCenter:(NSUserNotificationCenter *)center didActivateNotification:(NSUserNotification *)note {
-  [self openSafeUrl:(note.userInfo[@"openUrl"] ?: self.openUrl)];
-  [center removeDeliveredNotification:note];
-  [NSApp terminate:nil];
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completionHandler {
+  [self openSafeUrl:(response.notification.request.content.userInfo[@"openUrl"] ?: self.openUrl)];
+  completionHandler();
+  [self terminateSoon];
 }
 
 @end
@@ -111,7 +160,7 @@ int main(int argc, const char *argv[]) {
     NSApplication *app = NSApplication.sharedApplication;
     DshNotifyDelegate *delegate = [[DshNotifyDelegate alloc] init];
     app.delegate = delegate;
-    [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [app run];
   }
   return 0;

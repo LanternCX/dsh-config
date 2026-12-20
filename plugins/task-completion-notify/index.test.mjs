@@ -417,20 +417,40 @@ test('macOS adapter builds .app with icon, skips rebuild when fresh, and handles
   }
 });
 
-test('Real macOS helper build and end-to-end HTTP POST delivery on Darwin', async () => {
+test('Real macOS UNUserNotificationCenter helper build, visibility gate, and HTTP POST', async () => {
   if (process.platform !== 'darwin') return;
+  const { execFileSync } = await import('node:child_process');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tcn-mac-'));
   let server;
   try {
-    const res = await sendMacosNotification(
-      { title: 'DeepSeek Harness', body: 'Task completion smoke test', tag: 'dsh-tcn-smoke' },
-      { env: { ...process.env, DSH_HOME: tmp } },
-    );
-    assert.equal(res.ok, true, `Real macOS helper failed: ${res.error}`);
-    assert.equal(fs.existsSync(path.join(tmp, 'runtime', 'task-completion-notify', 'DeepSeek Harness Notifier.app', 'Contents', 'MacOS', 'dsh-notifier')), true);
+    // 1. Visibility gate rejects acks where authorized or alertEnabled is false
+    const fakeSpawn = (ackJson) => () => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), unref: () => {}, kill: () => {} });
+      child.stdout.destroy = () => {};
+      queueMicrotask(() => child.stdout.emit('data', Buffer.from(ackJson + '\n')));
+      return child;
+    };
+    const paths = await ensureMacosHelper({ env: { ...process.env, DSH_HOME: tmp } });
+    assert.equal(fs.existsSync(paths.binaryPath), true);
+    assert.equal(fs.readFileSync(paths.plistPath, 'utf8').includes('com.lanterncx.dsh.web-notifier'), true);
 
-    // Real HTTP loopback round-trip via createSendHandler
-    const handler = createSendHandler({ env: { ...process.env, DSH_HOME: tmp } });
+    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, spawn: fakeSpawn('{"ok":true,"authorized":false,"alertEnabled":false}') })).ok, false);
+    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, spawn: fakeSpawn('{"ok":true,"authorized":true,"alertEnabled":false}') })).ok, false);
+    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, spawn: fakeSpawn('{"ok":true,"authorized":true,"alertEnabled":true}') })).ok, true);
+
+    // 2. Real macOS UNUserNotificationCenter --check-auth returns real OS authorization status
+    const raw = execFileSync(paths.binaryPath, ['--check-auth'], { encoding: 'utf8', timeout: 8000 }).trim();
+    const auth = JSON.parse(raw);
+    assert.equal(typeof auth.authStatus, 'number');
+    assert.equal(typeof auth.alertSetting, 'number');
+    assert.equal(auth.ok, auth.authorized && auth.alertEnabled);
+
+    // 3. Real HTTP loopback round-trip via createSendHandler
+    const handler = createSendHandler({
+      sendNative: auth.ok
+        ? (p) => sendMacosNotification(p, { env: { ...process.env, DSH_HOME: tmp } })
+        : async () => ({ ok: false, error: 'not-authorized' }),
+    });
     server = http.createServer((req, reply) => handler(req, reply, { principal: { kind: 'owner' } }));
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const { port } = server.address();
@@ -439,8 +459,8 @@ test('Real macOS helper build and end-to-end HTTP POST delivery on Darwin', asyn
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ title: 'DeepSeek Harness', body: 'HTTP smoke test', tag: 'dsh-tcn-smoke' }),
     });
-    assert.equal(reply.status, 200);
-    assert.deepEqual(await reply.json(), { ok: true });
+    assert.equal(reply.status, auth.ok ? 200 : 503);
+    assert.equal((await reply.json()).ok, auth.ok);
   } finally {
     server?.close();
     fs.rmSync(tmp, { recursive: true, force: true });
