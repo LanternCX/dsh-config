@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { apply, createMemoryManager } from './index.mjs';
+import { apply, createMemoryManager, LOCAL_MEMORY_REMOTE_SERVICE } from './index.mjs';
 
 export const makeAgent = (provider = 'deepseek', model = 'deepseek-chat') => ({
   model: { current: () => ({ provider, model }) },
@@ -40,9 +40,17 @@ export const requestHeader = (provider, model) => ({
  * Headless Cordis-compatible harness for validating the local-memory plugin
  * without starting DSH Web or a browser.
  */
-export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }, useStreamFallback = false } = {}) {
+export function createMemoryHarness({
+  home,
+  llmImpl,
+  config = { debounceMs: 15 },
+  useStreamFallback = false,
+  withTypert = false,
+} = {}) {
   const listeners = new Map();
   const cleanups = [];
+  const services = new Map();
+  const typertContributions = [];
   let promptSpec = null;
   const llmCalls = [];
 
@@ -77,6 +85,23 @@ export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }
         promptSpec = spec;
       },
     },
+    provide(key, value) {
+      services.set(key, value);
+      ctx[key] = value;
+    },
+    set(key, value) {
+      services.set(key, value);
+      ctx[key] = value;
+    },
+    get(key) {
+      return services.get(key) ?? ctx[key];
+    },
+    inject(deps, fn) {
+      if (Array.isArray(deps) && deps.every((dep) => ctx.get(dep) !== undefined)) {
+        fn(ctx);
+      }
+      return { dispose: () => {} };
+    },
     on(eventName, fn) {
       if (!listeners.has(eventName)) listeners.set(eventName, []);
       listeners.get(eventName).push(fn);
@@ -87,6 +112,18 @@ export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }
     },
     llm,
   };
+
+  if (withTypert) {
+    ctx.typert = {
+      register(contribution) {
+        typertContributions.push(contribution);
+        let disposed = false;
+        return () => {
+          disposed = true;
+        };
+      },
+    };
+  }
 
   apply(ctx, config);
 
@@ -109,6 +146,8 @@ export function createMemoryHarness({ home, llmImpl, config = { debounceMs: 15 }
   return {
     ctx,
     llmCalls,
+    typertContributions,
+    getRemote: () => ctx.get(LOCAL_MEMORY_REMOTE_SERVICE),
     getPromptSpec: () => promptSpec,
     emit,
     getPrompt,
@@ -188,6 +227,29 @@ export async function runSelfCheck() {
     const files = readdirSync(join(home, 'memories', 'projects'));
     assert.ok(files.every((f) => f.endsWith('.md')));
     checks.push('forget-and-atomic-persistence');
+
+    // 5. Settings toggles control Host context injection and auto extraction
+    const remote = h.getRemote();
+    assert.deepEqual(await remote.getSettings(), { enabled: true, autoExtract: true });
+    assert.deepEqual(await remote.updateSettings({ enabled: false }), { enabled: false, autoExtract: true });
+    assert.equal(h.getPrompt(s2), '');
+    const callsBeforeDisabled = h.llmCalls.length;
+    h.runTurn(s1, {
+      userText: 'should not extract while disabled',
+      assistantBlocks: [[{ type: 'text', text: 'ignored' }]],
+    });
+    await delay(50);
+    assert.equal(h.llmCalls.length, callsBeforeDisabled);
+
+    assert.deepEqual(await remote.updateSettings({ enabled: true, autoExtract: false }), { enabled: true, autoExtract: false });
+    assert.match(h.getPrompt(s2), /回答保持简洁中文/);
+    h.runTurn(s1, {
+      userText: 'should not auto extract when autoExtract is off',
+      assistantBlocks: [[{ type: 'text', text: 'ignored' }]],
+    });
+    await delay(50);
+    assert.equal(h.llmCalls.length, callsBeforeDisabled);
+    checks.push('settings-toggles');
 
     h.dispose();
     return { ok: true, checks };

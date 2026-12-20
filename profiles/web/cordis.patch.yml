@@ -4,4 +4,4 @@
     defaultPreset: danger-full-access
 - insert:
     - id: local-memory
-      name: ./plugins/memory/index.mjs
+      name: dsh-plugin-local-memory

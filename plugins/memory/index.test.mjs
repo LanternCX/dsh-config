@@ -2,12 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import {
   name,
   inject,
+  LOCAL_MEMORY_PACKAGE,
+  LOCAL_MEMORY_REMOTE_SERVICE,
+  DEFAULT_SETTINGS,
+  createHostTypertContribution,
   createMemoryManager,
   containsSecret,
   redactSecrets,
@@ -542,5 +548,285 @@ test('standalone createMemoryManager API and headless harness runSelfCheck work 
 
   const selfCheck = await runSelfCheck();
   assert.equal(selfCheck.ok, true);
-  assert.ok(selfCheck.checks.length >= 4);
+  assert.ok(selfCheck.checks.length >= 5);
+});
+
+test('settings switches default to enabled/autoExtract, persist atomically, and control Host injection and auto extraction', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-mem-settings-'));
+  try {
+    const h1 = createMemoryHarness({
+      home,
+      config: { debounceMs: 25 },
+      llmImpl: async (opts) => ({
+        config: { provider: opts.provider, model: opts.model, maxTokens: opts.maxTokens },
+        async *stream() {
+          yield {
+            type: 'text-delta',
+            text: JSON.stringify({
+              memories: [{ topic: 'auto-note', summary: 'Extracted while enabled' }],
+            }),
+          };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        },
+      }),
+    });
+
+    const remote = h1.getRemote();
+    assert.deepEqual(await remote.getSettings(), DEFAULT_SETTINGS);
+    assert.deepEqual(await remote.getSettings(), { enabled: true, autoExtract: true });
+
+    const s = makeSession('sess-settings', '/tmp/repo-settings');
+    h1.emit(s, userMsg('全局记住：风格：保持简洁'));
+    h1.emit(s, userMsg('记住：框架：使用 Cordis'));
+    assert.match(h1.getPrompt(s), /保持简洁/);
+    assert.match(h1.getPrompt(s), /使用 Cordis/);
+
+    // Disable autoExtract only: context injection & explicit remember still work, background extraction stops
+    assert.deepEqual(await remote.updateSettings({ autoExtract: false }), { enabled: true, autoExtract: false });
+    assert.match(h1.getPrompt(s), /使用 Cordis/);
+    h1.emit(s, userMsg('记住：手动规则：关闭自动提炼时仍可手动记住'));
+    assert.match(h1.getPrompt(s), /关闭自动提炼时仍可手动记住/);
+
+    h1.runTurn(s, {
+      userText: 'ordinary turn while autoExtract is false',
+      assistantBlocks: [[{ type: 'text', text: 'ordinary reply' }]],
+    });
+    await delay(70);
+    assert.equal(h1.llmCalls.length, 0);
+
+    // Re-enable autoExtract, schedule a turn, then turn off master switch before debounce fires
+    assert.deepEqual(await remote.updateSettings({ autoExtract: true }), { enabled: true, autoExtract: true });
+    h1.runTurn(s, {
+      userText: 'turn cancelled by master switch',
+      assistantBlocks: [[{ type: 'text', text: 'reply before disable' }]],
+    });
+    assert.deepEqual(await remote.updateSettings({ enabled: false }), { enabled: false, autoExtract: true });
+    await delay(70);
+    assert.equal(h1.llmCalls.length, 0);
+
+    // Master switch off: Host context injection returns empty and explicit commands are ignored
+    assert.equal(h1.getPrompt(s), '');
+    h1.emit(s, userMsg('记住：ignored-when-off：不应写入'));
+
+    // Settings persisted to settings.json with 0o600 and survive restart
+    const settingsPath = join(home, 'memories', 'settings.json');
+    assert.equal(statSync(settingsPath).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(settingsPath, 'utf8')), { enabled: false, autoExtract: true });
+    h1.dispose();
+
+    const h2 = createMemoryHarness({
+      home,
+      config: { debounceMs: 15 },
+      llmImpl: async (opts) => ({
+        config: { provider: opts.provider, model: opts.model, maxTokens: opts.maxTokens },
+        async *stream() {
+          yield {
+            type: 'text-delta',
+            text: JSON.stringify({
+              memories: [{ topic: 'auto-resumed', summary: 'Auto extraction resumed after re-enable' }],
+            }),
+          };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        },
+      }),
+    });
+    assert.deepEqual(await h2.getRemote().getSettings(), { enabled: false, autoExtract: true });
+    assert.equal(h2.getPrompt(s), '');
+
+    // Re-enabling master switch restores injection (without ignored-when-off) and auto extraction
+    assert.deepEqual(await h2.getRemote().updateSettings({ enabled: true }), { enabled: true, autoExtract: true });
+    const restoredPrompt = h2.getPrompt(s);
+    assert.match(restoredPrompt, /使用 Cordis/);
+    assert.doesNotMatch(restoredPrompt, /不应写入/);
+
+    h2.runTurn(s, {
+      userText: 'turn after re-enable',
+      assistantBlocks: [[{ type: 'text', text: 'confirmed resumed' }]],
+    });
+    await delay(60);
+    assert.equal(h2.llmCalls.length, 1);
+    assert.match(h2.getPrompt(s), /Auto extraction resumed after re-enable/);
+
+    h2.dispose();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('Host Typert registration and DSH Web client bundle contract (inject, remote.$mount, ctx.inject, slots.inject/register)', async () => {
+  const pluginDir = dirname(fileURLToPath(import.meta.url));
+  const pkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8'));
+  assert.equal(pkg.name, LOCAL_MEMORY_PACKAGE);
+  assert.equal(pkg.exports['.'], './index.mjs');
+  assert.equal(pkg.exports['./client'], './client.js');
+  assert.equal(pkg.dsh?.client?.platform, 'web');
+  assert.ok(Array.isArray(pkg.dsh?.client?.inject));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-remotes'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-slots'));
+
+  // Verify Host Typert contribution registration
+  const home = mkdtempSync(join(tmpdir(), 'dsh-mem-web-'));
+  try {
+    const host = createMemoryHarness({ home, config: { debounceMs: 15 }, withTypert: true });
+    assert.equal(host.typertContributions.length, 1);
+    const hostContrib = host.typertContributions[0];
+    assert.equal(hostContrib.package, LOCAL_MEMORY_PACKAGE);
+    assert.equal(hostContrib.face, 'host');
+    assert.deepEqual(
+      hostContrib.invocations.map((i) => `${i.namespace}/${i.method}`),
+      [`${LOCAL_MEMORY_REMOTE_SERVICE}/getSettings`, `${LOCAL_MEMORY_REMOTE_SERVICE}/updateSettings`],
+    );
+    for (const inv of hostContrib.invocations) {
+      assert.equal(inv.result.mode, 'strict');
+      assert.equal(typeof inv.result.schema.parse, 'function');
+      assert.equal(typeof inv.result.create().parse, 'function');
+    }
+    assert.deepEqual(createHostTypertContribution().invocations.length, 2);
+
+    const hostRemote = host.getRemote();
+    assert.equal(hostRemote.typertRemote.service, hostRemote);
+    assert.equal(hostRemote.typertRemote.serviceKey, LOCAL_MEMORY_REMOTE_SERVICE);
+    assert.equal(hostRemote.typertRemote.namespace, LOCAL_MEMORY_REMOTE_SERVICE);
+
+    // Load plugins/memory/client.js through window.__ModuleLoader__.load
+    const clientCode = readFileSync(join(pluginDir, 'client.js'), 'utf8');
+    let loadedBundle = null;
+    const sandbox = {
+      window: {
+        __ModuleLoader__: {
+          load(entry) {
+            loadedBundle = entry;
+          },
+        },
+      },
+    };
+    vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' });
+    assert.ok(loadedBundle, 'client.js must call window.__ModuleLoader__.load');
+    assert.equal(loadedBundle.id, LOCAL_MEMORY_PACKAGE);
+    assert.equal(typeof loadedBundle.factory, 'function');
+
+    const fakeReact = {
+      createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+      useState: (init) => [init, () => {}],
+      useEffect: () => {},
+      useCallback: (fn) => fn,
+      useRef: (init) => ({ current: init }),
+    };
+    const clientModule = loadedBundle.factory((id) => {
+      if (id === 'react') return fakeReact;
+      throw new Error(`Unexpected require: ${id}`);
+    });
+
+    assert.deepEqual([...clientModule.inject], ['remote', 'slots', 'locale']);
+    assert.equal(typeof clientModule.apply, 'function');
+
+    // Simulate DSH Web Client Context and wire remote.$mount to real Host remote service
+    let mountedContribution = null;
+    let remoteDisposed = false;
+    let uiDisposed = false;
+    let injectedDeps = null;
+    let registeredLocale = null;
+    let injectedSlotName = null;
+    let registeredSlot = null;
+    const effectCleanups = [];
+
+    const clientCtx = {
+      remote: {
+        async $mount(contribution) {
+          mountedContribution = contribution;
+          clientCtx.remote.localMemory = {
+            async getSettings() {
+              const value = await hostRemote.getSettings();
+              return { ok: true, value: contribution.methods['localMemory/getSettings'].result.schema.parse(value) };
+            },
+            async updateSettings(patch) {
+              const parsed = contribution.methods['localMemory/updateSettings'].parameters[0].codec.schema.parse(patch);
+              const value = await hostRemote.updateSettings(parsed);
+              return { ok: true, value: contribution.methods['localMemory/updateSettings'].result.schema.parse(value) };
+            },
+          };
+          return async () => {
+            remoteDisposed = true;
+            delete clientCtx.remote.localMemory;
+          };
+        },
+      },
+      locale: {
+        register(ns, dicts) {
+          registeredLocale = { ns, dicts };
+          return () => {};
+        },
+        bind(ns) {
+          return (key) => registeredLocale.dicts.zh[key] || `${ns}.${key}`;
+        },
+      },
+      slots: {
+        inject(slotName, fn) {
+          injectedSlotName = slotName;
+          return fn();
+        },
+        register(spec, component) {
+          registeredSlot = { spec, component };
+          return () => {};
+        },
+      },
+      effect(fn) {
+        const cleanup = fn();
+        if (typeof cleanup === 'function') effectCleanups.push(cleanup);
+        return cleanup;
+      },
+      inject(deps, fn) {
+        injectedDeps = deps;
+        fn(clientCtx);
+        const promise = Promise.resolve();
+        promise.dispose = async () => {
+          uiDisposed = true;
+          for (const cleanup of effectCleanups.splice(0)) cleanup();
+        };
+        return promise;
+      },
+    };
+
+    const disposeClient = await clientModule.apply(clientCtx);
+
+    // Verify sidechat-style registration contract
+    assert.equal(mountedContribution.package, LOCAL_MEMORY_PACKAGE);
+    assert.deepEqual(
+      Array.from(mountedContribution.descriptors, (d) => `${d.namespace}/${d.method}`),
+      ['localMemory/getSettings', 'localMemory/updateSettings'],
+    );
+    assert.deepEqual([...injectedDeps], ['remote.localMemory', 'slots', 'locale']);
+    assert.equal(registeredLocale.ns, 'localMemory');
+    assert.ok(registeredLocale.dicts.zh && registeredLocale.dicts.en);
+    assert.equal(injectedSlotName, 'settings.section');
+    assert.equal(registeredSlot.spec.name, 'settings.section');
+    assert.equal(registeredSlot.spec.id, 'local-memory');
+    assert.equal(registeredSlot.spec.label(), '记忆');
+    assert.equal(typeof registeredSlot.component, 'function');
+
+    // End-to-end: UI slot actions toggle real Host memory injection & auto extraction
+    const s = makeSession('sess-e2e', '/tmp/repo-e2e');
+    host.emit(s, userMsg('记住：e2e：Web 开关控制 Host'));
+    assert.match(host.getPrompt(s), /Web 开关控制 Host/);
+
+    const slotInjected = registeredSlot.spec.inject();
+    assert.deepEqual({ ...(await slotInjected.loadSettings()) }, { enabled: true, autoExtract: true });
+    assert.deepEqual({ ...(await slotInjected.saveSettings({ enabled: false })) }, { enabled: false, autoExtract: true });
+    assert.equal(host.getPrompt(s), '');
+
+    assert.deepEqual({ ...(await slotInjected.saveSettings({ enabled: true, autoExtract: false })) }, { enabled: true, autoExtract: false });
+    assert.match(host.getPrompt(s), /Web 开关控制 Host/);
+
+    // Component renders both switches cleanly
+    const rendered = registeredSlot.component({ ...slotInjected, t: clientCtx.locale.bind('localMemory') });
+    assert.equal(rendered.type, 'section');
+
+    await disposeClient();
+    assert.equal(uiDisposed, true);
+    assert.equal(remoteDisposed, true);
+    host.dispose();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
