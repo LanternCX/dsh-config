@@ -130,6 +130,7 @@ window.__ModuleLoader__.load({
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  margin-left: auto;
 }
 
 .dsh-mer-setting-row {
@@ -238,7 +239,6 @@ window.__ModuleLoader__.load({
         'editor.placeholder': 'Edit your message…',
         'editor.regionLabel': 'Edit user message',
         'editor.textareaLabel': 'Edit message content',
-        'editor.hint': 'Enter to send · Shift+Enter for new line · Esc to cancel',
         'settings.title': 'Message editing and forking',
         'settings.description': 'Hover a sent message to edit it, or right-click to edit or fork a new chat from that point',
         'error.disabled': 'Message editing and forking is turned off in Settings',
@@ -262,7 +262,6 @@ window.__ModuleLoader__.load({
         'editor.placeholder': '修改消息内容…',
         'editor.regionLabel': '编辑用户消息',
         'editor.textareaLabel': '编辑消息内容',
-        'editor.hint': 'Enter 发送 · Shift+Enter 换行 · Esc 取消',
         'settings.title': '消息编辑与分叉',
         'settings.description': '悬停已发送的消息可直接编辑，右键可编辑或从该处分叉新对话',
         'error.disabled': '消息编辑与分叉已在设置中关闭',
@@ -1333,16 +1332,18 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'dsh-mer-editor-footer' },
-          h(
-            'div',
-            {
-              id: errorMessage ? errorId : undefined,
-              className: 'dsh-mer-editor-status',
-              'data-error': errorMessage ? '' : undefined,
-              role: errorMessage ? 'alert' : undefined,
-            },
-            errorMessage ?? tr('editor.hint'),
-          ),
+          errorMessage
+            ? h(
+                'div',
+                {
+                  id: errorId,
+                  className: 'dsh-mer-editor-status',
+                  'data-error': '',
+                  role: 'alert',
+                },
+                errorMessage,
+              )
+            : null,
           h(
             'div',
             { className: 'dsh-mer-editor-actions' },

@@ -650,6 +650,7 @@ test('web client.js registers native contextMenus + icons, inline conversation.c
   assert.equal(editingSeat2.type, 'div');
   assert.equal(editingSeat2.props['data-dsh-mer-editor'], '');
   assert.equal(editingSeat2.props.role, 'region');
+  assert.equal(editingSeat2.children[1].children[0], null, 'editor footer must stay free of visible how-to copy');
 
   // m1 still renders idle anchor
   const idleSeat1 = editorSlot.Component({
