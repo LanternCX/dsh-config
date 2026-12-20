@@ -1,11 +1,80 @@
 import { randomUUID } from 'node:crypto';
-import z from '@deepseek-ai/schemastery';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 export const name = 'message-edit-rewind';
 export const inject = ['sessions'];
-export const Config = z.object({
-  enabled: z.boolean().default(true).volatile(),
-});
+export const DEFAULT_SETTINGS = Object.freeze({ enabled: true });
+
+function isCompatibleSchemastery(z) {
+  return Boolean(
+    z &&
+    typeof z.object === 'function' &&
+    typeof z.boolean === 'function' &&
+    typeof z.boolean().volatile === 'function',
+  );
+}
+
+async function loadSchemastery() {
+  try {
+    const mod = await import('@deepseek-ai/schemastery');
+    if (isCompatibleSchemastery(mod?.default)) return mod.default;
+  } catch {}
+
+  const hostEntry = process.argv?.[1];
+  if (typeof hostEntry === 'string' && hostEntry.length > 0) {
+    try {
+      const resolved = createRequire(hostEntry).resolve('@deepseek-ai/schemastery');
+      const mod = await import(pathToFileURL(resolved).href);
+      if (isCompatibleSchemastery(mod?.default)) return mod.default;
+    } catch {}
+  }
+  return null;
+}
+
+function createVolatileFallback(initialValue) {
+  let current = initialValue;
+  return {
+    get: () => current,
+    [Symbol.for('cosmokit.volatile.write')]: (nextValue) => {
+      current = nextValue;
+    },
+  };
+}
+
+function createFallbackConfigSchema() {
+  const enabled = {
+    type: 'boolean',
+    meta: { default: DEFAULT_SETTINGS.enabled, volatile: true },
+    toJSON() {
+      return { type: 'boolean', meta: { default: DEFAULT_SETTINGS.enabled, volatile: true } };
+    },
+  };
+  const schema = (input = {}) => ({
+    enabled: createVolatileFallback(
+      typeof input?.enabled === 'boolean' ? input.enabled : DEFAULT_SETTINGS.enabled,
+    ),
+  });
+  schema.type = 'object';
+  schema.meta = {};
+  schema.dict = { enabled };
+  schema.toJSON = () => ({
+    type: 'object',
+    meta: {},
+    dict: { enabled: enabled.toJSON() },
+  });
+  return schema;
+}
+
+export function createConfigSchema(z) {
+  if (!isCompatibleSchemastery(z)) return createFallbackConfigSchema();
+  return z.object({
+    enabled: z.boolean().default(DEFAULT_SETTINGS.enabled).volatile(),
+  });
+}
+
+const schemastery = await loadSchemastery();
+export const Config = createConfigSchema(schemastery);
 
 const MAX_PREVIEW_CHARS = 120;
 

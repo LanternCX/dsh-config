@@ -1,20 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const DSH_SCHEMASTERY_PATH = '/tmp/dsh-asar.pJ96DT/dsh/node_modules/@deepseek-ai/schemastery/lib/index.mjs';
 if (existsSync(DSH_SCHEMASTERY_PATH)) {
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier === '@deepseek-ai/schemastery') {
-        return { url: pathToFileURL(DSH_SCHEMASTERY_PATH).href, shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
+  const { registerHooks } = await import('node:module');
+  if (typeof registerHooks === 'function') {
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === '@deepseek-ai/schemastery') {
+          return { url: pathToFileURL(DSH_SCHEMASTERY_PATH).href, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      },
+    });
+  }
 }
 
 const {
