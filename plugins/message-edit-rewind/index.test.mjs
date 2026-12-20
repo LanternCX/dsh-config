@@ -151,3 +151,119 @@ test('apply handles /rewind list and plan-only /rewind via session/event', async
 
   cleanup();
 });
+
+test('client plugin registers user-actions, input dock, settings toggle, commands, and forks on submit', async () => {
+  const clientMod = await import('./client.mjs');
+  const registeredSlots = [];
+  const registeredCommands = [];
+  const registeredMenus = [];
+  const sentMessages = [];
+  let localeReg = null;
+  let cleanup = null;
+
+  const fakeReact = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useSyncExternalStore: (_sub, getSnap) => getSnap(),
+  };
+
+  const ctx = {
+    locale: {
+      register(ns, dicts) {
+        localeReg = { ns, dicts };
+        return () => {};
+      },
+    },
+    commandUi: {
+      register(cmd) {
+        registeredCommands.push(cmd);
+        return () => {};
+      },
+    },
+    contextMenus: {
+      register(menu) {
+        registeredMenus.push(menu);
+        return () => {};
+      },
+    },
+    slots: {
+      inject(name, factory) {
+        return factory();
+      },
+      register(opts, Component) {
+        registeredSlots.push({ opts, Component });
+        return () => {};
+      },
+    },
+    remote: {
+      session: {
+        async sendMessage(sessionId, payload) {
+          sentMessages.push({ sessionId, payload });
+        },
+      },
+    },
+    effect(fn) {
+      cleanup = fn();
+    },
+  };
+
+  const { controller, settings } = clientMod.apply(ctx, { React: fakeReact });
+
+  assert.equal(localeReg.ns, 'messageEditRewind');
+  assert.deepEqual(
+    registeredCommands.map((c) => c.name),
+    ['edit', 'rewind'],
+  );
+  assert.equal(registeredMenus.length, 1);
+  assert.deepEqual(
+    registeredSlots.map((s) => s.opts.name),
+    ['conversation.chat.user-actions', 'conversation.input.dock', 'settings.general.item'],
+  );
+
+  // Open edit draft from a user message, update text, and submit Fork & Rerun
+  controller.openDraft('s1', { mode: 'edit', turnIndex: 2, originalText: 'old prompt' });
+  controller.updateDraft('s1', 'updated prompt');
+  const res = await controller.submitDraft('s1');
+  assert.equal(res.ok, true);
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].sessionId, 's1');
+  assert.equal(sentMessages[0].payload.content[0].text, '/edit #2 updated prompt');
+  assert.equal(controller.getDraft('s1'), null);
+
+  // Settings toggle disables opening drafts and hides user actions
+  settings.setEnabled(false);
+  assert.equal(controller.openDraft('s1', { mode: 'rewind', turnIndex: 1 }), null);
+  const actionsSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user-actions');
+  assert.equal(
+    actionsSlot.Component({ sessionId: 's1', controller, settings, text: 'hi' }),
+    null,
+  );
+
+  cleanup();
+});
+
+test('browser client.js registers module via window.__ModuleLoader__.load', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const { dirname, join } = await import('node:path');
+  const clientPath = join(dirname(fileURLToPath(import.meta.url)), 'client.js');
+  const code = readFileSync(clientPath, 'utf8');
+
+  let loaded = null;
+  const fakeWindow = {
+    __ModuleLoader__: {
+      load(def) {
+        loaded = def;
+      },
+    },
+  };
+  const fn = new Function('window', code);
+  fn(fakeWindow);
+
+  assert.equal(loaded.id, 'dsh-plugin-message-edit-rewind');
+  const mod = loaded.factory(() => ({
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useSyncExternalStore: (_s, g) => g(),
+  }));
+  assert.equal(typeof mod.apply, 'function');
+  assert.deepEqual(mod.inject, ['slots', 'locale']);
+});

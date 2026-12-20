@@ -1,8 +1,15 @@
 # message-edit-rewind
 
-Zero-dependency DSH Web Host plugin (`plugins/message-edit-rewind/index.mjs`) providing a command and event core for rewinding a conversation to before a previous user turn or editing a previous user message into a rewound forked session.
+Zero-dependency DSH Web Host + Client plugin (`plugins/message-edit-rewind`) for editing or rewinding any previous user message into a forked session.
 
-## Commands
+## Web Client Features (`./client`)
+
+- **Per-message Edit / Rewind actions**: Registers in `conversation.chat.user-actions` (and user-message `contextMenus`) so you can click **Edit** or **Rewind** on an existing user message.
+- **Draft Editor Dock**: Registers in `conversation.input.dock` to edit the selected user message draft and click **Fork & Rerun** (or **Fork & Rewind**), dispatching the command through `ctx.remote.session.sendMessage`.
+- **Slash Commands**: Registers `/edit` and `/rewind` via `ctx.commandUi.register`.
+- **Settings Toggle**: Registers a visible **Message Edit & Rewind** toggle in `settings.general.item` (persisted via `ctx.settingsScope` with `localStorage` fallback).
+
+## Host Commands & Events (`.`)
 
 Send any of the following as a user message (or dispatch via the `message-edit-rewind/request` Cordis event):
 

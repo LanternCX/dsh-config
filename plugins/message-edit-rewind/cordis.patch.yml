@@ -1,0 +1,3 @@
+- insert:
+    - id: message-edit-rewind
+      name: dsh-plugin-message-edit-rewind
