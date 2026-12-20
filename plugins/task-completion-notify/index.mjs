@@ -1,8 +1,11 @@
 import { execFile as defaultExecFile } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { basename } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const name = 'task-completion-notify';
 export const inject = ['sessions'];
+export const SETTINGS_NAMESPACE = 'task-completion-notify';
 
 const DEFAULT_TITLE = 'DSH Task Completed';
 const DEFAULT_DEDUPE_WINDOW_MS = 2000;
@@ -12,6 +15,112 @@ const MAX_SUBTITLE_CHARS = 80;
 const MAX_DEDUPE_ENTRIES = 200;
 
 const SKIPPED_ORIGIN_KINDS = new Set(['side', 'subagent', 'child', 'background', 'internal', 'cron', 'system']);
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  webEnabled: true,
+  browserNotification: false,
+  osEnabled: true,
+});
+
+function isCompatibleSchemastery(z) {
+  return Boolean(
+    z &&
+    typeof z.object === 'function' &&
+    typeof z.boolean === 'function' &&
+    typeof z.boolean().volatile === 'function',
+  );
+}
+
+async function loadSchemastery() {
+  try {
+    const mod = await import('@deepseek-ai/schemastery');
+    if (isCompatibleSchemastery(mod?.default)) return mod.default;
+  } catch {
+    // Fall through to host entry resolution when loaded via --patch outside profile home.
+  }
+
+  const hostEntry = process.argv?.[1];
+  if (typeof hostEntry === 'string' && hostEntry.length > 0) {
+    try {
+      const resolved = createRequire(hostEntry).resolve('@deepseek-ai/schemastery');
+      const mod = await import(pathToFileURL(resolved).href);
+      if (isCompatibleSchemastery(mod?.default)) return mod.default;
+    } catch {
+      // Fall through to standalone schema fallback (e.g., CI without DSH node_modules).
+    }
+  }
+
+  return null;
+}
+
+function createFallbackConfigSchema() {
+  const dict = {
+    webEnabled: {
+      type: 'boolean',
+      meta: { default: DEFAULT_SETTINGS.webEnabled, volatile: true },
+      toJSON: () => ({ type: 'boolean', meta: { default: DEFAULT_SETTINGS.webEnabled, volatile: true } }),
+    },
+    browserNotification: {
+      type: 'boolean',
+      meta: { default: DEFAULT_SETTINGS.browserNotification, volatile: true },
+      toJSON: () => ({ type: 'boolean', meta: { default: DEFAULT_SETTINGS.browserNotification, volatile: true } }),
+    },
+    osEnabled: {
+      type: 'boolean',
+      meta: { default: DEFAULT_SETTINGS.osEnabled, volatile: true },
+      toJSON: () => ({ type: 'boolean', meta: { default: DEFAULT_SETTINGS.osEnabled, volatile: true } }),
+    },
+  };
+
+  const schema = (input = {}) => {
+    const raw = input && typeof input === 'object' ? input : {};
+    return {
+      ...raw,
+      webEnabled: typeof raw.webEnabled === 'boolean' ? raw.webEnabled : DEFAULT_SETTINGS.webEnabled,
+      browserNotification:
+        typeof raw.browserNotification === 'boolean'
+          ? raw.browserNotification
+          : DEFAULT_SETTINGS.browserNotification,
+      osEnabled: typeof raw.osEnabled === 'boolean' ? raw.osEnabled : DEFAULT_SETTINGS.osEnabled,
+    };
+  };
+
+  schema.type = 'object';
+  schema.meta = {};
+  schema.dict = dict;
+  schema.toJSON = () => ({
+    type: 'object',
+    meta: {},
+    dict: {
+      webEnabled: dict.webEnabled.toJSON(),
+      browserNotification: dict.browserNotification.toJSON(),
+      osEnabled: dict.osEnabled.toJSON(),
+    },
+  });
+  return schema;
+}
+
+export function createConfigSchema(z) {
+  if (!isCompatibleSchemastery(z)) {
+    return createFallbackConfigSchema();
+  }
+  return z.object({
+    webEnabled: z.boolean().default(DEFAULT_SETTINGS.webEnabled).volatile(),
+    browserNotification: z.boolean().default(DEFAULT_SETTINGS.browserNotification).volatile(),
+    osEnabled: z.boolean().default(DEFAULT_SETTINGS.osEnabled).volatile(),
+  });
+}
+
+const schemastery = await loadSchemastery();
+export const Config = createConfigSchema(schemastery);
+
+function readBoolConfig(field, defaultValue) {
+  const value =
+    field && typeof field === 'object' && typeof field.get === 'function'
+      ? field.get()
+      : field;
+  return typeof value === 'boolean' ? value : defaultValue;
+}
 
 const cleanText = (value, max) =>
   String(value ?? '')
@@ -34,20 +143,29 @@ export function isOrdinaryRootSession(session) {
   if (!session?.id) return false;
   const header = session.header;
   if (header?.ephemeral === true || header?.hidden === true) return false;
-  if (
-    header?.parentSessionId ||
-    header?.parentId ||
-    session.parentSessionId ||
-    session.parentId
-  ) {
+  if (typeof header?.delegationDepth === 'number' && header.delegationDepth > 0) {
     return false;
   }
   const origin = header?.origin;
-  if (origin && typeof origin === 'object' && (origin.parentSessionId || origin.parentId)) {
+  const originKind = typeof origin === 'string' ? origin : origin?.kind;
+  const normalizedOrigin = typeof originKind === 'string' ? originKind.toLowerCase() : '';
+  if (normalizedOrigin && SKIPPED_ORIGIN_KINDS.has(normalizedOrigin)) {
     return false;
   }
-  const kind = typeof origin === 'string' ? origin : origin?.kind;
-  if (typeof kind === 'string' && SKIPPED_ORIGIN_KINDS.has(kind.toLowerCase())) {
+  const hasParent = Boolean(
+    header?.parentSession ||
+    header?.parentSessionId ||
+    header?.parentId ||
+    session.parentSession ||
+    session.parentSessionId ||
+    session.parentId ||
+    (origin && typeof origin === 'object' && (origin.parentSession || origin.parentSessionId || origin.parentId)),
+  );
+  const isForkOrRewind =
+    normalizedOrigin === 'rewind' ||
+    normalizedOrigin === 'fork' ||
+    header?.isSeeded === true;
+  if (hasParent && !isForkOrRewind) {
     return false;
   }
   return true;
@@ -57,9 +175,7 @@ export function isCompletedTurnEnd(event) {
   if (!event || event.type !== 'turn/end') return false;
   const data = event.data;
   if (!data || data.error || data.cancelled || data.canceled || data.aborted) return false;
-  const reason = data.reason;
-  const kind = typeof reason === 'string' ? reason : reason?.kind;
-  return kind === 'completed';
+  return data.reason?.kind === 'completed';
 }
 
 export function buildNotification(session, state, config = {}) {
@@ -132,7 +248,19 @@ function rememberKey(map, key, value, limit = MAX_DEDUPE_ENTRIES) {
 
 export function apply(ctx, rawConfig = {}) {
   const config = rawConfig && typeof rawConfig === 'object' ? rawConfig : {};
-  if (config.enabled === false) return;
+
+  // Suppress auto-generated raw plugin settings page because the Web client provides
+  // a dedicated Notifications settings row via configForms.whileServed.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['settings'], (child) => {
+      if (typeof child?.settings?.configure === 'function' && typeof child.effect === 'function') {
+        child.effect(() => child.settings.configure({ auto: false }, ctx.fiber));
+      }
+    });
+  }
+
+  const isOsEnabled = () =>
+    readBoolConfig(config.osEnabled, DEFAULT_SETTINGS.osEnabled);
 
   const dedupeWindowMs =
     Number.isFinite(config.dedupeWindowMs) && config.dedupeWindowMs >= 0
@@ -255,7 +383,7 @@ export function apply(ctx, rawConfig = {}) {
       if (event.type === 'turn/end') {
         const snapshot = {
           hasOrdinaryUserTurn: st.hasOrdinaryUserTurn,
-          turnId: event.data?.turnId ?? event.turnId ?? st.turnId ?? null,
+          turnId: event.data?.turn ?? event.data?.turnId ?? event.turnId ?? st.turnId ?? null,
           userText: st.userText,
           assistantText: st.assistantText,
           hadError: st.hadError,
@@ -264,6 +392,7 @@ export function apply(ctx, rawConfig = {}) {
         resetTurn(st);
 
         if (
+          !isOsEnabled() ||
           !snapshot.hasOrdinaryUserTurn ||
           snapshot.hadError ||
           snapshot.cancelled ||
@@ -272,7 +401,7 @@ export function apply(ctx, rawConfig = {}) {
           return;
         }
 
-        const eventId = event.id ?? event.data?.id ?? null;
+        const eventId = event.seq ?? event.id ?? event.data?.id ?? null;
         const fingerprint = `${session.id}\0${snapshot.userText}\0${snapshot.assistantText}`;
         if (isDuplicate(session.id, eventId, snapshot.turnId, fingerprint, now())) {
           return;
