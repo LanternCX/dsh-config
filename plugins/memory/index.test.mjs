@@ -10,10 +10,9 @@ import vm from 'node:vm';
 import {
   name,
   inject,
+  Config,
   LOCAL_MEMORY_PACKAGE,
-  LOCAL_MEMORY_REMOTE_SERVICE,
   DEFAULT_SETTINGS,
-  createHostTypertContribution,
   createMemoryManager,
   containsSecret,
   redactSecrets,
@@ -26,6 +25,7 @@ import {
   assistantMsg,
   turnEnd,
   requestHeader,
+  requestContext,
   runSelfCheck,
 } from './harness.mjs';
 
@@ -223,6 +223,109 @@ test('completed ordinary auto extraction: debounce, final assistant text only, n
     assert.equal(seenPrompts.length, 2);
     assert.doesNotMatch(seenPrompts[1], /FINAL_ASSISTANT_TEXT/);
     assert.match(seenPrompts[1], /Second turn answer/);
+
+    h.dispose();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('prepareCall contract spreads materialized call.config verbatim, supports request/context route, block-end chunks, and skips interrupted/aborted streams', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-mem-prep-'));
+  const receivedConfigs = [];
+  let mode = 'aborted';
+  try {
+    const h = createMemoryHarness({
+      home,
+      config: { debounceMs: 15 },
+      llmImpl: async (opts) => {
+        const preparedConfig = Object.freeze({
+          provider: opts.provider,
+          model: opts.model,
+          maxTokens: opts.maxTokens,
+          reasoningEffort: 'low',
+          temperature: 0.2,
+        });
+        let used = false;
+        return {
+          config: preparedConfig,
+          async *stream(req) {
+            assert.equal(used, false, 'PreparedLlmCall.stream must only be dispatched once');
+            used = true;
+            assert.equal(req.provider, preparedConfig.provider);
+            assert.equal(req.model, preparedConfig.model);
+            assert.equal(req.maxTokens, preparedConfig.maxTokens);
+            assert.equal(req.reasoningEffort, preparedConfig.reasoningEffort);
+            assert.equal(req.temperature, preparedConfig.temperature);
+            assert.equal(req.purpose, 'local-memory');
+            receivedConfigs.push({
+              provider: req.provider,
+              model: req.model,
+              maxTokens: req.maxTokens,
+              reasoningEffort: req.reasoningEffort,
+              temperature: req.temperature,
+            });
+            if (mode === 'aborted') {
+              yield { type: 'text-delta', index: 0, text: '{"memories":[{"topic":"aborted-item","summary":"Should not save"}]}' };
+              yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'cancelled', code: 'ABORTED' } } };
+              return;
+            }
+            yield {
+              type: 'block-end',
+              index: 0,
+              block: {
+                type: 'text',
+                text: JSON.stringify({
+                  memories: [{ topic: 'block-end-fact', summary: 'Captured from block-end chunk via request/context' }],
+                }),
+              },
+            };
+            yield { type: 'finish', reason: { kind: 'stop' } };
+          },
+        };
+      },
+    });
+
+    const s = makeSession('sess-prep', '/tmp/repo-prep');
+    // Capture route from real DSH request/context event
+    h.emit(s, requestContext('deepseek', 'deepseek-chat'));
+
+    // Interrupted assistant message alone must not trigger extraction
+    h.emit(s, userMsg('Interrupted question'));
+    h.emit(s, {
+      type: 'assistant/message',
+      data: {
+        message: { content: [{ type: 'text', text: 'Partial interrupted answer' }] },
+        interrupted: true,
+      },
+    });
+    h.emit(s, turnEnd('completed'));
+    await delay(50);
+    assert.equal(receivedConfigs.length, 0);
+
+    // Stream ending with finish.kind === 'aborted' must not persist
+    h.emit(s, userMsg('Aborted stream turn'));
+    h.emit(s, assistantMsg([{ type: 'text', text: 'Aborted stream reply' }]));
+    h.emit(s, turnEnd('completed'));
+    await delay(50);
+    assert.equal(receivedConfigs.length, 1);
+    assert.equal(h.getPrompt(s), '');
+
+    // Stream emitting block-end text without text-delta persists cleanly
+    mode = 'block-end';
+    h.emit(s, userMsg('Block-end turn'));
+    h.emit(s, assistantMsg([{ type: 'text', text: 'Block-end reply' }]));
+    h.emit(s, turnEnd('completed'));
+    await delay(50);
+    assert.equal(receivedConfigs.length, 2);
+    assert.deepEqual(receivedConfigs[1], {
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      maxTokens: 1000,
+      reasoningEffort: 'low',
+      temperature: 0.2,
+    });
+    assert.match(h.getPrompt(s), /Captured from block-end chunk via request\/context/);
 
     h.dispose();
   } finally {
@@ -551,9 +654,22 @@ test('standalone createMemoryManager API and headless harness runSelfCheck work 
   assert.ok(selfCheck.checks.length >= 5);
 });
 
-test('settings switches default to enabled/autoExtract, persist atomically, and control Host injection and auto extraction', async () => {
+test('official volatile Config settings default to enabled/autoExtract, suppress auto-generated page, and control Host behavior', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-mem-settings-'));
   try {
+    // Verify Config schema shape (Schemastery-compatible with .toJSON() and volatile enabled/autoExtract)
+    assert.equal(typeof Config.toJSON, 'function');
+    const jsonSchema = Config.toJSON();
+    assert.ok(jsonSchema && typeof jsonSchema === 'object' && 'uid' in jsonSchema && 'refs' in jsonSchema);
+    const rootNode = jsonSchema.refs[jsonSchema.uid];
+    assert.equal(rootNode.type, 'object');
+    assert.equal(jsonSchema.refs[rootNode.dict.enabled].type, 'boolean');
+    assert.equal(jsonSchema.refs[rootNode.dict.enabled].meta.default, true);
+    assert.equal(jsonSchema.refs[rootNode.dict.enabled].meta.volatile, true);
+    assert.equal(jsonSchema.refs[rootNode.dict.autoExtract].type, 'boolean');
+    assert.equal(jsonSchema.refs[rootNode.dict.autoExtract].meta.default, true);
+    assert.equal(jsonSchema.refs[rootNode.dict.autoExtract].meta.volatile, true);
+
     const h1 = createMemoryHarness({
       home,
       config: { debounceMs: 25 },
@@ -571,9 +687,14 @@ test('settings switches default to enabled/autoExtract, persist atomically, and 
       }),
     });
 
-    const remote = h1.getRemote();
-    assert.deepEqual(await remote.getSettings(), DEFAULT_SETTINGS);
-    assert.deepEqual(await remote.getSettings(), { enabled: true, autoExtract: true });
+    const initial = h1.describeSettings();
+    assert.equal(initial.writable, true);
+    assert.equal(initial.namespaces.length, 1);
+    assert.equal(initial.namespaces[0].ns, 'local-memory');
+    assert.equal(initial.namespaces[0].autoGenerate, false);
+    assert.deepEqual(initial.namespaces[0].value, DEFAULT_SETTINGS);
+    assert.deepEqual(initial.namespaces[0].value, { enabled: true, autoExtract: true });
+    assert.equal(initial.namespaces[0].revision, 0);
 
     const s = makeSession('sess-settings', '/tmp/repo-settings');
     h1.emit(s, userMsg('全局记住：风格：保持简洁'));
@@ -581,11 +702,15 @@ test('settings switches default to enabled/autoExtract, persist atomically, and 
     assert.match(h1.getPrompt(s), /保持简洁/);
     assert.match(h1.getPrompt(s), /使用 Cordis/);
 
-    // Disable autoExtract only: context injection & explicit remember still work, background extraction stops
-    assert.deepEqual(await remote.updateSettings({ autoExtract: false }), { enabled: true, autoExtract: false });
+    // Disable autoExtract only: context injection & explicit remember/forget still work, background extraction stops
+    const afterAutoOff = h1.mutateSettings([{ op: 'set', path: ['autoExtract'], value: false }], 0);
+    assert.deepEqual(afterAutoOff.namespaces[0].value, { enabled: true, autoExtract: false });
+    assert.equal(afterAutoOff.namespaces[0].revision, 1);
     assert.match(h1.getPrompt(s), /使用 Cordis/);
     h1.emit(s, userMsg('记住：手动规则：关闭自动提炼时仍可手动记住'));
     assert.match(h1.getPrompt(s), /关闭自动提炼时仍可手动记住/);
+    h1.emit(s, userMsg('忘记：手动规则'));
+    assert.doesNotMatch(h1.getPrompt(s), /关闭自动提炼时仍可手动记住/);
 
     h1.runTurn(s, {
       userText: 'ordinary turn while autoExtract is false',
@@ -595,28 +720,27 @@ test('settings switches default to enabled/autoExtract, persist atomically, and 
     assert.equal(h1.llmCalls.length, 0);
 
     // Re-enable autoExtract, schedule a turn, then turn off master switch before debounce fires
-    assert.deepEqual(await remote.updateSettings({ autoExtract: true }), { enabled: true, autoExtract: true });
+    h1.mutateSettings([{ op: 'set', path: ['autoExtract'], value: true }], 1);
     h1.runTurn(s, {
       userText: 'turn cancelled by master switch',
       assistantBlocks: [[{ type: 'text', text: 'reply before disable' }]],
     });
-    assert.deepEqual(await remote.updateSettings({ enabled: false }), { enabled: false, autoExtract: true });
+    const afterMasterOff = h1.mutateSettings([{ op: 'set', path: ['enabled'], value: false }], 2);
+    assert.deepEqual(afterMasterOff.namespaces[0].value, { enabled: false, autoExtract: true });
     await delay(70);
     assert.equal(h1.llmCalls.length, 0);
 
-    // Master switch off: Host context injection returns empty and explicit commands are ignored
+    // Master switch off: Host context injection returns empty and explicit commands/writes are ignored
     assert.equal(h1.getPrompt(s), '');
     h1.emit(s, userMsg('记住：ignored-when-off：不应写入'));
-
-    // Settings persisted to settings.json with 0o600 and survive restart
-    const settingsPath = join(home, 'memories', 'settings.json');
-    assert.equal(statSync(settingsPath).mode & 0o777, 0o600);
-    assert.deepEqual(JSON.parse(readFileSync(settingsPath, 'utf8')), { enabled: false, autoExtract: true });
+    h1.emit(s, userMsg('全局记住：ignored-global：不应写入全局'));
+    h1.emit(s, userMsg('忘记：框架'));
     h1.dispose();
 
+    // Fresh plugin instance booted with persisted profile config { enabled: false, autoExtract: true }
     const h2 = createMemoryHarness({
       home,
-      config: { debounceMs: 15 },
+      config: { debounceMs: 15, enabled: false, autoExtract: true },
       llmImpl: async (opts) => ({
         config: { provider: opts.provider, model: opts.model, maxTokens: opts.maxTokens },
         async *stream() {
@@ -630,11 +754,11 @@ test('settings switches default to enabled/autoExtract, persist atomically, and 
         },
       }),
     });
-    assert.deepEqual(await h2.getRemote().getSettings(), { enabled: false, autoExtract: true });
+    assert.deepEqual(h2.describeSettings().namespaces[0].value, { enabled: false, autoExtract: true });
     assert.equal(h2.getPrompt(s), '');
 
-    // Re-enabling master switch restores injection (without ignored-when-off) and auto extraction
-    assert.deepEqual(await h2.getRemote().updateSettings({ enabled: true }), { enabled: true, autoExtract: true });
+    // Re-enabling master switch restores injection (without ignored-when-off writes) and auto extraction
+    h2.mutateSettings([{ op: 'set', path: ['enabled'], value: true }], 0);
     const restoredPrompt = h2.getPrompt(s);
     assert.match(restoredPrompt, /使用 Cordis/);
     assert.doesNotMatch(restoredPrompt, /不应写入/);
@@ -653,41 +777,53 @@ test('settings switches default to enabled/autoExtract, persist atomically, and 
   }
 });
 
-test('Host Typert registration and DSH Web client bundle contract (inject, remote.$mount, ctx.inject, slots.inject/register)', async () => {
+test('DSH Web client bundle contract (dsh.bundle.patch, dsh.client, Switch primitive, configForms, settings.section) controls Host end-to-end', async () => {
   const pluginDir = dirname(fileURLToPath(import.meta.url));
+  const repoRoot = dirname(dirname(pluginDir));
   const pkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8'));
   assert.equal(pkg.name, LOCAL_MEMORY_PACKAGE);
   assert.equal(pkg.exports['.'], './index.mjs');
   assert.equal(pkg.exports['./client'], './client.js');
+  assert.equal(pkg.exports['./cordis.patch.yml'], './cordis.patch.yml');
+  assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml');
   assert.equal(pkg.dsh?.client?.platform, 'web');
   assert.ok(Array.isArray(pkg.dsh?.client?.inject));
-  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-remotes'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-locale'));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings'));
+  assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-settings-general'));
   assert.ok(pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-slots'));
+  assert.ok(!pkg.dsh.client.inject.includes('@deepseek-ai/dsh-api-remotes'));
+  assert.ok(pkg.dsh?.client?.external?.includes('@deepseek-ai/dsh-client-ui-primitives'));
 
-  // Verify Host Typert contribution registration
+  const bundlePatch = readFileSync(join(pluginDir, 'cordis.patch.yml'), 'utf8');
+  assert.match(bundlePatch, /id:\s*local-memory/);
+  assert.match(bundlePatch, /name:\s*dsh-plugin-local-memory/);
+
+  const profilePkg = JSON.parse(readFileSync(join(repoRoot, 'profiles/web/package.json'), 'utf8'));
+  assert.equal(profilePkg.dependencies[LOCAL_MEMORY_PACKAGE], 'file:../../plugins/memory');
+  assert.ok(profilePkg.dsh?.profile?.bundles?.includes(LOCAL_MEMORY_PACKAGE));
+
+  const profilePatch = readFileSync(join(repoRoot, 'profiles/web/cordis.patch.yml'), 'utf8');
+  assert.doesNotMatch(profilePatch, /local-memory/);
+
   const home = mkdtempSync(join(tmpdir(), 'dsh-mem-web-'));
   try {
-    const host = createMemoryHarness({ home, config: { debounceMs: 15 }, withTypert: true });
-    assert.equal(host.typertContributions.length, 1);
-    const hostContrib = host.typertContributions[0];
-    assert.equal(hostContrib.package, LOCAL_MEMORY_PACKAGE);
-    assert.equal(hostContrib.face, 'host');
-    assert.deepEqual(
-      hostContrib.invocations.map((i) => `${i.namespace}/${i.method}`),
-      [`${LOCAL_MEMORY_REMOTE_SERVICE}/getSettings`, `${LOCAL_MEMORY_REMOTE_SERVICE}/updateSettings`],
-    );
-    for (const inv of hostContrib.invocations) {
-      assert.equal(inv.result.mode, 'strict');
-      assert.equal(typeof inv.result.schema.parse, 'function');
-      assert.equal(typeof inv.result.create().parse, 'function');
-    }
-    assert.deepEqual(createHostTypertContribution().invocations.length, 2);
-
-    const hostRemote = host.getRemote();
-    assert.equal(hostRemote.typertRemote.service, hostRemote);
-    assert.equal(hostRemote.typertRemote.serviceKey, LOCAL_MEMORY_REMOTE_SERVICE);
-    assert.equal(hostRemote.typertRemote.namespace, LOCAL_MEMORY_REMOTE_SERVICE);
+    const host = createMemoryHarness({
+      home,
+      config: { debounceMs: 15 },
+      llmImpl: async (opts) => ({
+        config: { provider: opts.provider, model: opts.model, maxTokens: opts.maxTokens },
+        async *stream() {
+          yield {
+            type: 'text-delta',
+            text: JSON.stringify({
+              memories: [{ topic: 'web-auto', summary: 'Auto extracted after Web toggle' }],
+            }),
+          };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        },
+      }),
+    });
 
     // Load plugins/memory/client.js through window.__ModuleLoader__.load
     const clientCode = readFileSync(join(pluginDir, 'client.js'), 'utf8');
@@ -708,47 +844,108 @@ test('Host Typert registration and DSH Web client bundle contract (inject, remot
 
     const fakeReact = {
       createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+      useId: () => 'test-id',
       useState: (init) => [init, () => {}],
       useEffect: () => {},
       useCallback: (fn) => fn,
       useRef: (init) => ({ current: init }),
     };
+    function MockSwitch(props) {
+      return { type: 'MockSwitch', props };
+    }
     const clientModule = loadedBundle.factory((id) => {
       if (id === 'react') return fakeReact;
+      if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { Switch: MockSwitch };
       throw new Error(`Unexpected require: ${id}`);
     });
 
-    assert.deepEqual([...clientModule.inject], ['remote', 'slots', 'locale']);
+    assert.deepEqual([...clientModule.inject], ['slots', 'locale', 'configForms']);
     assert.equal(typeof clientModule.apply, 'function');
+    assert.equal(clientModule.TYPERT_REMOTE, undefined);
 
-    // Simulate DSH Web Client Context and wire remote.$mount to real Host remote service
-    let mountedContribution = null;
-    let remoteDisposed = false;
-    let uiDisposed = false;
-    let injectedDeps = null;
+    // Simulate official DSH Web configForms backed by Host settings.describe / settings.mutate
+    let servedNamespaces = new Set();
+    const mirrorListeners = new Set();
+    const formListeners = new Set();
     let registeredLocale = null;
-    let injectedSlotName = null;
     let registeredSlot = null;
+    let slotDisposedCount = 0;
     const effectCleanups = [];
 
+    const readFormSnapshot = () => {
+      if (!servedNamespaces.has('local-memory')) {
+        return {
+          status: 'unavailable',
+          value: undefined,
+          base: undefined,
+          user: undefined,
+          revision: undefined,
+          writable: false,
+        };
+      }
+      const desc = host.describeSettings();
+      const entry = desc.namespaces.find((n) => n.ns === 'local-memory');
+      return {
+        status: 'ready',
+        value: entry.value,
+        base: entry.base,
+        user: entry.user,
+        revision: entry.revision,
+        writable: desc.writable,
+      };
+    };
+
+    let currentSnapshot = readFormSnapshot();
+    const notifyAll = () => {
+      currentSnapshot = readFormSnapshot();
+      for (const fn of formListeners) fn();
+      for (const fn of mirrorListeners) fn();
+    };
+
+    const sharedForm = {
+      getSnapshot: () => currentSnapshot,
+      subscribe(listener) {
+        formListeners.add(listener);
+        return () => formListeners.delete(listener);
+      },
+      async mutate(ops, expectedRevision) {
+        const rev = expectedRevision ?? currentSnapshot.revision;
+        host.mutateSettings(ops, rev);
+        notifyAll();
+        return true;
+      },
+      async set(field, value) {
+        return sharedForm.mutate([{ op: 'set', path: [field], value }]);
+      },
+      async unset(field) {
+        return sharedForm.mutate([{ op: 'unset', path: [field] }]);
+      },
+    };
+
     const clientCtx = {
-      remote: {
-        async $mount(contribution) {
-          mountedContribution = contribution;
-          clientCtx.remote.localMemory = {
-            async getSettings() {
-              const value = await hostRemote.getSettings();
-              return { ok: true, value: contribution.methods['localMemory/getSettings'].result.schema.parse(value) };
-            },
-            async updateSettings(patch) {
-              const parsed = contribution.methods['localMemory/updateSettings'].parameters[0].codec.schema.parse(patch);
-              const value = await hostRemote.updateSettings(parsed);
-              return { ok: true, value: contribution.methods['localMemory/updateSettings'].result.schema.parse(value) };
-            },
+      configForms: {
+        get(entryId) {
+          assert.equal(entryId, 'local-memory');
+          return sharedForm;
+        },
+        whileServed(namespaces, register) {
+          let off;
+          const sync = () => {
+            const active = namespaces.some((ns) => servedNamespaces.has(ns));
+            if (active && !off) off = register(new Set(servedNamespaces));
+            else if (!active && off) {
+              off();
+              off = undefined;
+            }
           };
-          return async () => {
-            remoteDisposed = true;
-            delete clientCtx.remote.localMemory;
+          mirrorListeners.add(sync);
+          sync();
+          return () => {
+            mirrorListeners.delete(sync);
+            if (off) {
+              off();
+              off = undefined;
+            }
           };
         },
       },
@@ -758,17 +955,20 @@ test('Host Typert registration and DSH Web client bundle contract (inject, remot
           return () => {};
         },
         bind(ns) {
-          return (key) => registeredLocale.dicts.zh[key] || `${ns}.${key}`;
+          return (key) => registeredLocale?.dicts?.zh?.[key] || `${ns}.${key}`;
         },
       },
       slots: {
         inject(slotName, fn) {
-          injectedSlotName = slotName;
+          assert.equal(slotName, 'settings.section');
           return fn();
         },
         register(spec, component) {
           registeredSlot = { spec, component };
-          return () => {};
+          return () => {
+            slotDisposedCount += 1;
+            registeredSlot = null;
+          };
         },
       },
       effect(fn) {
@@ -776,55 +976,76 @@ test('Host Typert registration and DSH Web client bundle contract (inject, remot
         if (typeof cleanup === 'function') effectCleanups.push(cleanup);
         return cleanup;
       },
-      inject(deps, fn) {
-        injectedDeps = deps;
-        fn(clientCtx);
-        const promise = Promise.resolve();
-        promise.dispose = async () => {
-          uiDisposed = true;
-          for (const cleanup of effectCleanups.splice(0)) cleanup();
-        };
-        return promise;
-      },
     };
 
-    const disposeClient = await clientModule.apply(clientCtx);
+    clientModule.apply(clientCtx);
 
-    // Verify sidechat-style registration contract
-    assert.equal(mountedContribution.package, LOCAL_MEMORY_PACKAGE);
-    assert.deepEqual(
-      Array.from(mountedContribution.descriptors, (d) => `${d.namespace}/${d.method}`),
-      ['localMemory/getSettings', 'localMemory/updateSettings'],
-    );
-    assert.deepEqual([...injectedDeps], ['remote.localMemory', 'slots', 'locale']);
+    // Before Host serves 'local-memory', settings.section must NOT be registered
+    assert.equal(registeredSlot, null);
     assert.equal(registeredLocale.ns, 'localMemory');
     assert.ok(registeredLocale.dicts.zh && registeredLocale.dicts.en);
-    assert.equal(injectedSlotName, 'settings.section');
+
+    // Once Host serves 'local-memory', settings.section registers automatically
+    servedNamespaces = new Set(['local-memory']);
+    notifyAll();
+    assert.ok(registeredSlot, 'settings.section must register once Host serves local-memory');
     assert.equal(registeredSlot.spec.name, 'settings.section');
     assert.equal(registeredSlot.spec.id, 'local-memory');
     assert.equal(registeredSlot.spec.label(), '记忆');
     assert.equal(typeof registeredSlot.component, 'function');
 
-    // End-to-end: UI slot actions toggle real Host memory injection & auto extraction
+    // End-to-end: UI slot actions toggle real Host memory injection & auto extraction via configForms
     const s = makeSession('sess-e2e', '/tmp/repo-e2e');
     host.emit(s, userMsg('记住：e2e：Web 开关控制 Host'));
     assert.match(host.getPrompt(s), /Web 开关控制 Host/);
 
     const slotInjected = registeredSlot.spec.inject();
-    assert.deepEqual({ ...(await slotInjected.loadSettings()) }, { enabled: true, autoExtract: true });
-    assert.deepEqual({ ...(await slotInjected.saveSettings({ enabled: false })) }, { enabled: false, autoExtract: true });
+    assert.equal(slotInjected.hooks.memoryForm, sharedForm);
+    assert.deepEqual(slotInjected.hooks.memoryForm.getSnapshot().value, { enabled: true, autoExtract: true });
+
+    assert.equal(await slotInjected.setField('enabled', false), true);
     assert.equal(host.getPrompt(s), '');
+    assert.deepEqual(sharedForm.getSnapshot().value, { enabled: false, autoExtract: true });
 
-    assert.deepEqual({ ...(await slotInjected.saveSettings({ enabled: true, autoExtract: false })) }, { enabled: true, autoExtract: false });
+    assert.equal(await slotInjected.setField('enabled', true), true);
+    assert.equal(await slotInjected.setField('autoExtract', false), true);
     assert.match(host.getPrompt(s), /Web 开关控制 Host/);
+    host.runTurn(s, {
+      userText: 'turn with autoExtract disabled via Web UI',
+      assistantBlocks: [[{ type: 'text', text: 'reply' }]],
+    });
+    await delay(50);
+    assert.equal(host.llmCalls.length, 0);
 
-    // Component renders both switches cleanly
-    const rendered = registeredSlot.component({ ...slotInjected, t: clientCtx.locale.bind('localMemory') });
+    // Component renders both official Switch controls cleanly using bound useMemoryForm selector hook
+    const rendered = registeredSlot.component({
+      useMemoryForm: (sel) => sel(sharedForm.getSnapshot()),
+      setField: slotInjected.setField,
+      t: clientCtx.locale.bind('localMemory'),
+    });
     assert.equal(rendered.type, 'section');
+    const card = rendered.props.children[1];
+    assert.equal(card.props.children.length, 2);
+    const enabledRow = card.props.children[0].type(card.props.children[0].props);
+    const autoRow = card.props.children[1].type(card.props.children[1].props);
+    const enabledSwitch = enabledRow.props.children[1];
+    const autoSwitch = autoRow.props.children[1];
+    assert.equal(enabledSwitch.type, MockSwitch);
+    assert.equal(autoSwitch.type, MockSwitch);
+    assert.equal(enabledSwitch.props.checked, true);
+    assert.equal(autoSwitch.props.checked, false);
+    assert.equal(enabledSwitch.props.disabled, false);
+    assert.equal(autoSwitch.props.disabled, false);
+    assert.equal(typeof enabledSwitch.props.onChange, 'function');
+    assert.equal(typeof autoSwitch.props.onChange, 'function');
 
-    await disposeClient();
-    assert.equal(uiDisposed, true);
-    assert.equal(remoteDisposed, true);
+    // When Host stops serving 'local-memory', whileServed withdraws settings.section
+    servedNamespaces = new Set();
+    notifyAll();
+    assert.equal(registeredSlot, null);
+    assert.equal(slotDisposedCount, 1);
+
+    for (const cleanup of effectCleanups.splice(0)) cleanup();
     host.dispose();
   } finally {
     rmSync(home, { recursive: true, force: true });

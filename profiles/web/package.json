@@ -13,7 +13,8 @@
         "@deepseek-ai/dsh-experimental-voice-input-bundle",
         "@deepseek-ai/dsh-experimental-forge-bundle",
         "@deepseek-ai/dsh-session-auto-resume",
-        "@deepseek-ai/dsh-client-ui-sidechat"
+        "@deepseek-ai/dsh-client-ui-sidechat",
+        "dsh-plugin-local-memory"
       ]
     }
   }

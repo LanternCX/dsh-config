@@ -6,9 +6,9 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
 
     const React = require('react');
+    const { Switch } = require('@deepseek-ai/dsh-client-ui-primitives/client');
 
-    const PACKAGE_ID = 'dsh-plugin-local-memory';
-    const REMOTE_NAMESPACE = 'localMemory';
+    const ENTRY_ID = 'local-memory';
     const SETTINGS_SECTION_ID = 'local-memory';
     const NS = 'localMemory';
 
@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const zh = {
       nav: '记忆',
       title: '跨会话记忆',
-      description: '控制本地 Markdown 跨会话记忆的上下文注入与自动提炼行为。',
+      description: '控制本地 Markdown 跨会话记忆的上下文注入、显式记忆指令与自动提炼行为。',
       'enabled.label': '启用跨会话记忆',
       'enabled.description': '开启后，会将全局和当前项目的本地记忆注入到主会话上下文，并响应「全局记住：」「记住：」「忘记：」指令。',
       'autoExtract.label': '自动提炼项目记忆',
@@ -28,14 +28,15 @@ window.__ModuleLoader__.load({
       'autoExtract.disabledHint': '请先开启「启用跨会话记忆」。',
       loading: '正在读取记忆设置…',
       saving: '正在保存…',
+      readonly: '当前配置文件不可写，设置处于只读状态。',
+      unavailable: '当前未检测到本地记忆插件配置。',
       saveFailed: '保存设置失败，请稍后重试。',
-      loadFailed: '读取记忆设置失败，已显示默认状态。',
     };
 
     const en = {
       nav: 'Memory',
       title: 'Cross-session Memory',
-      description: 'Control local Markdown memory context injection and background auto-extraction.',
+      description: 'Control local Markdown memory context injection, explicit commands, and background auto-extraction.',
       'enabled.label': 'Enable Memory',
       'enabled.description': 'Inject global and project memory into main session context and handle explicit remember/forget commands.',
       'autoExtract.label': 'Auto-extract Project Memory',
@@ -43,199 +44,36 @@ window.__ModuleLoader__.load({
       'autoExtract.disabledHint': 'Enable Memory first to configure auto-extraction.',
       loading: 'Loading memory settings…',
       saving: 'Saving…',
+      readonly: 'Settings are currently read-only.',
+      unavailable: 'Local memory settings are not available on this Host.',
       saveFailed: 'Failed to save memory settings. Please try again.',
-      loadFailed: 'Failed to load memory settings. Showing defaults.',
     };
 
-    function parseSettingsPatch(value) {
-      if (value === undefined || value === null) return {};
-      if (typeof value !== 'object' || Array.isArray(value)) {
-        throw new TypeError('localMemory: settings patch must be an object');
-      }
-      const patch = {};
-      if (value.enabled !== undefined) {
-        if (typeof value.enabled !== 'boolean') throw new TypeError('localMemory: enabled must be a boolean');
-        patch.enabled = value.enabled;
-      }
-      if (value.autoExtract !== undefined) {
-        if (typeof value.autoExtract !== 'boolean') throw new TypeError('localMemory: autoExtract must be a boolean');
-        patch.autoExtract = value.autoExtract;
-      }
-      return patch;
-    }
-
-    function parseSettingsValue(value) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        throw new TypeError('localMemory: settings value must be an object');
-      }
-      if (typeof value.enabled !== 'boolean' || typeof value.autoExtract !== 'boolean') {
-        throw new TypeError('localMemory: settings value must contain boolean enabled and autoExtract');
-      }
-      return { enabled: value.enabled, autoExtract: value.autoExtract };
-    }
-
-    function makeStrictCodec(typeSymbol, parseFn, jsonSchema) {
-      const schema = Object.freeze({ parse: parseFn });
-      return Object.freeze({
-        mode: 'strict',
-        typeSymbol,
-        schema,
-        create: () => schema,
-        jsonSchema,
-      });
-    }
-
-    const patchCodec = makeStrictCodec(
-      `${PACKAGE_ID}#LocalMemorySettingsPatch`,
-      parseSettingsPatch,
-      {
-        type: 'object',
-        properties: {
-          enabled: { type: 'boolean' },
-          autoExtract: { type: 'boolean' },
-        },
-        additionalProperties: false,
-      },
-    );
-
-    const resultCodec = makeStrictCodec(
-      `${PACKAGE_ID}#LocalMemorySettings`,
-      parseSettingsValue,
-      {
-        type: 'object',
-        properties: {
-          enabled: { type: 'boolean' },
-          autoExtract: { type: 'boolean' },
-        },
-        required: ['enabled', 'autoExtract'],
-        additionalProperties: false,
-      },
-    );
-
-    const getSettingsDescriptor = {
-      id: `${PACKAGE_ID}#${REMOTE_NAMESPACE}/getSettings`,
-      service: REMOTE_NAMESPACE,
-      namespace: REMOTE_NAMESPACE,
-      method: 'getSettings',
-      description: 'Read current local-memory enabled and autoExtract settings.',
-      invocation: { kind: 'direct' },
-      parameters: [],
-      result: resultCodec,
-    };
-
-    const updateSettingsDescriptor = {
-      id: `${PACKAGE_ID}#${REMOTE_NAMESPACE}/updateSettings`,
-      service: REMOTE_NAMESPACE,
-      namespace: REMOTE_NAMESPACE,
-      method: 'updateSettings',
-      description: 'Update local-memory enabled and/or autoExtract settings.',
-      invocation: { kind: 'direct' },
-      parameters: [
-        {
-          name: 'patch',
-          wire: 'patch',
-          description: 'Partial settings patch.',
-          source: 'json',
-          acceptsUndefined: true,
-          codec: patchCodec,
-          strictCodec: patchCodec,
-        },
-      ],
-      result: resultCodec,
-    };
-
-    const TYPERT_REMOTE = {
-      package: PACKAGE_ID,
-      descriptors: [getSettingsDescriptor, updateSettingsDescriptor],
-      methods: {
-        [`${REMOTE_NAMESPACE}/getSettings`]: getSettingsDescriptor,
-        [`${REMOTE_NAMESPACE}/updateSettings`]: updateSettingsDescriptor,
-      },
-    };
-
-    function unwrapRpcResult(result) {
-      if (result && typeof result === 'object' && 'ok' in result) {
-        if (!result.ok) {
-          const message = result.error?.message || 'Remote call failed';
-          throw new Error(message);
-        }
-        return parseSettingsValue(result.value);
-      }
-      return parseSettingsValue(result);
-    }
-
-    function SwitchControl({ checked, disabled, label, settingKey, onToggle }) {
-      return React.createElement(
-        'button',
-        {
-          type: 'button',
-          role: 'switch',
-          'aria-checked': checked,
-          'aria-label': label,
-          'data-memory-setting': settingKey,
-          disabled,
-          onClick: () => {
-            if (!disabled) onToggle(!checked);
-          },
-          style: {
-            position: 'relative',
-            flexShrink: 0,
-            width: '40px',
-            height: '22px',
-            padding: 0,
-            border: '1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.35))',
-            borderRadius: '999px',
-            background: checked
-              ? 'var(--dsw-alias-brand-primary, #4d6bfe)'
-              : 'var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.25))',
-            cursor: disabled ? 'not-allowed' : 'pointer',
-            opacity: disabled ? 0.5 : 1,
-            transition: 'background 150ms ease, opacity 150ms ease',
-          },
-        },
-        React.createElement('span', {
-          'aria-hidden': 'true',
-          style: {
-            position: 'absolute',
-            top: '2px',
-            left: checked ? '20px' : '2px',
-            width: '16px',
-            height: '16px',
-            borderRadius: '50%',
-            background: '#ffffff',
-            boxShadow: '0 1px 2px rgba(0, 0, 0, 0.2)',
-            transition: 'left 150ms ease',
-          },
-        }),
-      );
-    }
-
-    function SettingRow({ title, description, hint, checked, disabled, settingKey, onToggle }) {
+    function SettingRow({ id, title, description, hint, checked, disabled, settingKey, isLast, onChange }) {
+      const descId = `${id}-${settingKey}-desc`;
       return React.createElement(
         'div',
         {
+          'data-memory-setting': settingKey,
           style: {
             display: 'flex',
-            alignItems: 'flex-start',
+            alignItems: 'center',
             justifyContent: 'space-between',
-            gap: '16px',
-            padding: '14px 16px',
-            borderRadius: 'var(--dsw-radius-lg, 12px)',
-            border: '0.5px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.25))',
-            background: 'var(--dsw-alias-bg-layer-1, transparent)',
+            gap: '24px',
+            padding: '16px 0',
+            borderBottom: isLast ? 'none' : '0.5px solid var(--dsw-alias-border-l2)',
           },
         },
         React.createElement(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 } },
+          { style: { minWidth: 0 } },
           React.createElement(
             'div',
             {
               style: {
                 fontSize: '14px',
-                fontWeight: 500,
                 lineHeight: '20px',
-                color: 'var(--dsw-alias-label-primary, inherit)',
+                color: 'var(--dsw-alias-label-primary)',
               },
             },
             title,
@@ -243,42 +81,44 @@ window.__ModuleLoader__.load({
           React.createElement(
             'div',
             {
+              id: descId,
               style: {
+                marginTop: '4px',
                 fontSize: '12px',
                 lineHeight: '18px',
-                color: 'var(--dsw-alias-label-secondary, #6b7280)',
+                color: 'var(--dsw-alias-label-secondary)',
               },
             },
             description,
-          ),
-          hint
-            ? React.createElement(
-                'div',
-                {
-                  style: {
-                    fontSize: '12px',
-                    lineHeight: '18px',
-                    color: 'var(--dsw-alias-label-tertiary, #9ca3af)',
+            hint
+              ? React.createElement(
+                  'div',
+                  {
+                    style: {
+                      marginTop: '4px',
+                      color: 'var(--dsw-alias-label-tertiary)',
+                    },
                   },
-                },
-                hint,
-              )
-            : null,
+                  hint,
+                )
+              : null,
+          ),
         ),
-        React.createElement(SwitchControl, {
+        React.createElement(Switch, {
           checked,
           disabled,
           label: title,
-          settingKey,
-          onToggle,
+          title: hint || undefined,
+          describedBy: descId,
+          onChange,
         }),
       );
     }
 
-    function MemorySettingsSection({ loadSettings, saveSettings, t: slotT }) {
+    function MemorySettingsSection({ useMemoryForm, setField, t: slotT }) {
       const t = typeof slotT === 'function' ? slotT : (key) => zh[key] || en[key] || key;
-      const [settings, setSettings] = React.useState(DEFAULT_SETTINGS);
-      const [loading, setLoading] = React.useState(true);
+      const baseId = typeof React.useId === 'function' ? React.useId() : 'local-memory';
+      const snapshot = useMemoryForm((s) => s);
       const [saving, setSaving] = React.useState(false);
       const [error, setError] = React.useState(null);
 
@@ -290,37 +130,17 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
-      React.useEffect(() => {
-        let active = true;
-        setLoading(true);
-        setError(null);
-        Promise.resolve()
-          .then(() => loadSettings())
-          .then((next) => {
-            if (!active || !mountedRef.current) return;
-            setSettings(next);
-            setLoading(false);
-          })
-          .catch(() => {
-            if (!active || !mountedRef.current) return;
-            setSettings(DEFAULT_SETTINGS);
-            setError(t('loadFailed'));
-            setLoading(false);
-          });
-        return () => {
-          active = false;
-        };
-      }, [loadSettings]);
-
-      const onUpdate = React.useCallback(
-        (patch) => {
+      const onToggleField = React.useCallback(
+        (field, nextValue) => {
           setSaving(true);
           setError(null);
           Promise.resolve()
-            .then(() => saveSettings(patch))
-            .then((next) => {
+            .then(() => setField(field, nextValue))
+            .then((accepted) => {
               if (!mountedRef.current) return;
-              setSettings(next);
+              if (accepted === false) {
+                setError(t('saveFailed'));
+              }
               setSaving(false);
             })
             .catch(() => {
@@ -329,10 +149,26 @@ window.__ModuleLoader__.load({
               setSaving(false);
             });
         },
-        [saveSettings],
+        [setField],
       );
 
-      const busy = loading || saving;
+      const loading = !snapshot || snapshot.status === 'loading';
+      const unavailable = snapshot?.status === 'unavailable';
+      const readonly = snapshot?.status === 'ready' && snapshot.writable === false;
+      const enabled = typeof snapshot?.value?.enabled === 'boolean' ? snapshot.value.enabled : DEFAULT_SETTINGS.enabled;
+      const autoExtract =
+        typeof snapshot?.value?.autoExtract === 'boolean' ? snapshot.value.autoExtract : DEFAULT_SETTINGS.autoExtract;
+      const busy = loading || saving || readonly || unavailable;
+
+      const statusText = loading
+        ? t('loading')
+        : saving
+          ? t('saving')
+          : readonly
+            ? t('readonly')
+            : unavailable
+              ? t('unavailable')
+              : null;
 
       return React.createElement(
         'section',
@@ -341,22 +177,24 @@ window.__ModuleLoader__.load({
           style: {
             display: 'flex',
             flexDirection: 'column',
-            gap: '16px',
-            padding: '4px 0',
+            gap: '20px',
+            width: '100%',
+            minWidth: 0,
+            padding: '8px 0',
+            color: 'var(--dsw-alias-label-primary)',
           },
         },
         React.createElement(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+          null,
           React.createElement(
             'h2',
             {
               style: {
                 margin: 0,
-                fontSize: '16px',
-                fontWeight: 600,
-                lineHeight: '24px',
-                color: 'var(--dsw-alias-label-primary, inherit)',
+                fontSize: '18px',
+                fontWeight: 500,
+                lineHeight: '28px',
               },
             },
             t('title'),
@@ -365,10 +203,10 @@ window.__ModuleLoader__.load({
             'p',
             {
               style: {
-                margin: 0,
+                margin: '4px 0 0',
                 fontSize: '13px',
                 lineHeight: '20px',
-                color: 'var(--dsw-alias-label-secondary, #6b7280)',
+                color: 'var(--dsw-alias-label-secondary)',
               },
             },
             t('description'),
@@ -376,49 +214,49 @@ window.__ModuleLoader__.load({
         ),
         React.createElement(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+          {
+            style: {
+              minWidth: 0,
+              padding: '0 16px',
+              border: '0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2))',
+              borderRadius: 'var(--dsw-radius-xl, 12px)',
+              background: 'var(--dsw-alias-settings-card-fill, transparent)',
+            },
+          },
           React.createElement(SettingRow, {
+            id: baseId,
             title: t('enabled.label'),
             description: t('enabled.description'),
-            checked: settings.enabled,
+            checked: enabled,
             disabled: busy,
             settingKey: 'enabled',
-            onToggle: (nextValue) => onUpdate({ enabled: nextValue }),
+            isLast: false,
+            onChange: (nextValue) => onToggleField('enabled', nextValue),
           }),
           React.createElement(SettingRow, {
+            id: baseId,
             title: t('autoExtract.label'),
             description: t('autoExtract.description'),
-            hint: settings.enabled ? null : t('autoExtract.disabledHint'),
-            checked: settings.autoExtract,
-            disabled: busy || !settings.enabled,
+            hint: enabled ? null : t('autoExtract.disabledHint'),
+            checked: autoExtract,
+            disabled: busy || !enabled,
             settingKey: 'autoExtract',
-            onToggle: (nextValue) => onUpdate({ autoExtract: nextValue }),
+            isLast: true,
+            onChange: (nextValue) => onToggleField('autoExtract', nextValue),
           }),
         ),
-        loading
+        statusText
           ? React.createElement(
               'div',
               {
                 role: 'status',
                 style: {
                   fontSize: '12px',
-                  color: 'var(--dsw-alias-label-secondary, #6b7280)',
+                  lineHeight: '18px',
+                  color: 'var(--dsw-alias-label-secondary)',
                 },
               },
-              t('loading'),
-            )
-          : null,
-        saving
-          ? React.createElement(
-              'div',
-              {
-                role: 'status',
-                style: {
-                  fontSize: '12px',
-                  color: 'var(--dsw-alias-label-secondary, #6b7280)',
-                },
-              },
-              t('saving'),
+              statusText,
             )
           : null,
         error
@@ -428,6 +266,7 @@ window.__ModuleLoader__.load({
                 role: 'alert',
                 style: {
                   fontSize: '12px',
+                  lineHeight: '18px',
                   color: 'var(--dsw-alias-state-error-primary, #ef4444)',
                 },
               },
@@ -437,63 +276,41 @@ window.__ModuleLoader__.load({
       );
     }
 
-    const inject = ['remote', 'slots', 'locale'];
+    const inject = ['slots', 'locale', 'configForms'];
 
-    function registerUi(ctx) {
-      if (typeof ctx.locale?.register === 'function') {
-        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'local-memory: dictionaries');
-      }
-      const t =
-        typeof ctx.locale?.bind === 'function'
-          ? ctx.locale.bind(NS)
-          : (key) => zh[key] || en[key] || key;
-
-      const remoteApi = ctx.remote?.localMemory ?? ctx.get?.('remote.localMemory');
-      const loadSettings = async () => unwrapRpcResult(await remoteApi.getSettings());
-      const saveSettings = async (patch) => unwrapRpcResult(await remoteApi.updateSettings(patch));
-
+    function apply(ctx) {
+      const t = ctx.locale.bind(NS);
+      ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'local-memory: dictionaries');
+      const form = ctx.configForms.get(ENTRY_ID);
       ctx.effect(
         () =>
-          ctx.slots.inject('settings.section', () =>
-            ctx.slots.register(
-              {
-                name: 'settings.section',
-                id: SETTINGS_SECTION_ID,
-                order: 65,
-                label: () => t('nav'),
-                locale: NS,
-                inject: () => ({
-                  loadSettings,
-                  saveSettings,
-                }),
-              },
-              MemorySettingsSection,
+          ctx.configForms.whileServed([ENTRY_ID], () =>
+            ctx.slots.inject('settings.section', () =>
+              ctx.slots.register(
+                {
+                  name: 'settings.section',
+                  id: SETTINGS_SECTION_ID,
+                  order: 65,
+                  label: () => t('nav'),
+                  locale: NS,
+                  inject: () => ({
+                    hooks: { memoryForm: form },
+                    setField: (field, value) => form.set(field, value),
+                  }),
+                },
+                MemorySettingsSection,
+              ),
             ),
           ),
         'local-memory: settings section',
       );
     }
 
-    async function apply(ctx) {
-      const disposeRemote = await ctx.remote.$mount(TYPERT_REMOTE);
-      const ui = ctx.inject(['remote.localMemory', ...inject.slice(1)], registerUi);
-      try {
-        await ui;
-      } catch (error) {
-        if (typeof ui?.dispose === 'function') await ui.dispose();
-        if (typeof disposeRemote === 'function') await disposeRemote();
-        throw error;
-      }
-      return async () => {
-        if (typeof ui?.dispose === 'function') await ui.dispose();
-        if (typeof disposeRemote === 'function') await disposeRemote();
-      };
-    }
-
+    exports.NS = NS;
+    exports.ENTRY_ID = ENTRY_ID;
+    exports.SETTINGS_SECTION_ID = SETTINGS_SECTION_ID;
     exports.inject = inject;
     exports.apply = apply;
-    exports.TYPERT_REMOTE = TYPERT_REMOTE;
-    exports.SETTINGS_SECTION_ID = SETTINGS_SECTION_ID;
     exports.MemorySettingsSection = MemorySettingsSection;
     return module.exports;
   },

@@ -5,12 +5,170 @@ import { dirname, join, resolve } from 'node:path';
 export const name = 'local-memory';
 export const inject = ['profileContext', 'systemPrompt', 'llm', 'sessions'];
 export const LOCAL_MEMORY_PACKAGE = 'dsh-plugin-local-memory';
-export const LOCAL_MEMORY_REMOTE_SERVICE = 'localMemory';
-export const REMOTE_METHOD_DESCRIPTOR = '@deepseek-ai/dsh-typert-protocol/remote-methods';
 export const DEFAULT_SETTINGS = Object.freeze({
   enabled: true,
   autoExtract: true,
 });
+
+const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
+
+function createVolatileFallback(initialValue) {
+  let current = initialValue;
+  return Object.freeze({
+    get: () => current,
+    [VOLATILE_WRITE]: (nextValue) => {
+      current = nextValue;
+    },
+  });
+}
+
+function createFallbackConfigSchema() {
+  const boolVolatileField = (defaultValue) => ({
+    type: 'boolean',
+    meta: { default: defaultValue, volatile: true },
+    toJSON() {
+      return {
+        uid: 1,
+        refs: {
+          1: { type: 'boolean', meta: { default: defaultValue, volatile: true } },
+        },
+      };
+    },
+  });
+
+  const fieldSchema = (type) => ({
+    type,
+    meta: {},
+    toJSON() {
+      return {
+        uid: 1,
+        refs: {
+          1: { type, meta: {} },
+        },
+      };
+    },
+  });
+
+  const dict = {
+    enabled: boolVolatileField(DEFAULT_SETTINGS.enabled),
+    autoExtract: boolVolatileField(DEFAULT_SETTINGS.autoExtract),
+    debounceMs: fieldSchema('number'),
+    timeoutMs: fieldSchema('number'),
+    maxEntries: fieldSchema('number'),
+    maxPromptChars: fieldSchema('number'),
+    provider: fieldSchema('string'),
+    model: fieldSchema('string'),
+  };
+
+  return {
+    type: 'object',
+    meta: { default: {} },
+    dict,
+    toJSON() {
+      return {
+        uid: 9,
+        refs: {
+          1: { type: 'boolean', meta: { default: DEFAULT_SETTINGS.enabled, volatile: true } },
+          2: { type: 'boolean', meta: { default: DEFAULT_SETTINGS.autoExtract, volatile: true } },
+          3: { type: 'number', meta: {} },
+          4: { type: 'number', meta: {} },
+          5: { type: 'number', meta: {} },
+          6: { type: 'number', meta: {} },
+          7: { type: 'string', meta: {} },
+          8: { type: 'string', meta: {} },
+          9: {
+            type: 'object',
+            meta: { default: {} },
+            dict: {
+              enabled: 1,
+              autoExtract: 2,
+              debounceMs: 3,
+              timeoutMs: 4,
+              maxEntries: 5,
+              maxPromptChars: 6,
+              provider: 7,
+              model: 8,
+            },
+          },
+        },
+      };
+    },
+    '~standard': {
+      version: 1,
+      vendor: 'schemastery',
+      validate(raw) {
+        const input = raw === undefined ? {} : raw;
+        if (!input || typeof input !== 'object' || Array.isArray(input)) {
+          return { issues: [{ message: 'expected object', path: [] }] };
+        }
+        const issues = [];
+        const unwrap = (v) => (v && typeof v === 'object' && typeof v.get === 'function' ? v.get() : v);
+
+        const rawEnabled = unwrap(input.enabled);
+        const enabledVal = rawEnabled === undefined ? DEFAULT_SETTINGS.enabled : rawEnabled;
+        if (typeof enabledVal !== 'boolean') {
+          issues.push({ message: '$.enabled expected boolean', path: ['enabled'] });
+        }
+
+        const rawAutoExtract = unwrap(input.autoExtract);
+        const autoExtractVal = rawAutoExtract === undefined ? DEFAULT_SETTINGS.autoExtract : rawAutoExtract;
+        if (typeof autoExtractVal !== 'boolean') {
+          issues.push({ message: '$.autoExtract expected boolean', path: ['autoExtract'] });
+        }
+
+        const value = {
+          enabled: createVolatileFallback(Boolean(enabledVal)),
+          autoExtract: createVolatileFallback(Boolean(autoExtractVal)),
+        };
+
+        for (const key of ['debounceMs', 'timeoutMs', 'maxEntries', 'maxPromptChars']) {
+          if (input[key] !== undefined) {
+            if (typeof input[key] !== 'number' || !Number.isFinite(input[key])) {
+              issues.push({ message: `$.${key} expected number`, path: [key] });
+            } else {
+              value[key] = input[key];
+            }
+          }
+        }
+        for (const key of ['provider', 'model']) {
+          if (input[key] !== undefined) {
+            if (typeof input[key] !== 'string') {
+              issues.push({ message: `$.${key} expected string`, path: [key] });
+            } else {
+              value[key] = input[key];
+            }
+          }
+        }
+
+        return issues.length ? { issues } : { value };
+      },
+    },
+  };
+}
+
+let schemastery = null;
+try {
+  const mod = await import('@deepseek-ai/schemastery');
+  const candidate = mod?.default;
+  if (typeof candidate?.boolean?.()?.volatile === 'function') {
+    schemastery = candidate;
+  }
+} catch {
+  // Zero-dependency fallback when imported outside a DSH 0.3.0-rc.4 runtime.
+}
+
+export const Config = schemastery
+  ? schemastery.object({
+      enabled: schemastery.boolean().default(DEFAULT_SETTINGS.enabled).volatile(),
+      autoExtract: schemastery.boolean().default(DEFAULT_SETTINGS.autoExtract).volatile(),
+      debounceMs: schemastery.number(),
+      timeoutMs: schemastery.number(),
+      maxEntries: schemastery.number(),
+      maxPromptChars: schemastery.number(),
+      provider: schemastery.string(),
+      model: schemastery.string(),
+    })
+  : createFallbackConfigSchema();
 
 const DEFAULT_MAX_ENTRIES = 50;
 const MAX_TOPIC = 64;
@@ -76,6 +234,14 @@ export const isSkippedSession = (session) => {
   const kind = typeof o === 'string' ? o : o?.kind;
   return !session?.id || kind === 'side' || kind === 'subagent';
 };
+
+function readVolatileBool(field, fallback) {
+  if (field && typeof field === 'object' && typeof field.get === 'function') {
+    const val = field.get();
+    return typeof val === 'boolean' ? val : fallback;
+  }
+  return typeof field === 'boolean' ? field : fallback;
+}
 
 function readStore(filePath) {
   const store = { entries: [], forgotten: [] };
@@ -263,70 +429,24 @@ const EXTRACT_SYSTEM = [
   'Return {"memories":[]} if nothing durable is worth remembering. Never include secrets, tokens, passwords, ephemeral task status, or global cross-project rules. Reuse existing topics when updating.',
 ].join(' ');
 
-function normalizeSettings(raw, defaults = DEFAULT_SETTINGS) {
-  const baseEnabled = typeof defaults?.enabled === 'boolean' ? defaults.enabled : DEFAULT_SETTINGS.enabled;
-  const baseAutoExtract = typeof defaults?.autoExtract === 'boolean' ? defaults.autoExtract : DEFAULT_SETTINGS.autoExtract;
-  return {
-    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : baseEnabled,
-    autoExtract: typeof raw?.autoExtract === 'boolean' ? raw.autoExtract : baseAutoExtract,
-  };
-}
-
-function readSettingsFile(filePath, defaults = DEFAULT_SETTINGS) {
-  try {
-    const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-    return normalizeSettings(raw, defaults);
-  } catch {
-    return normalizeSettings(null, defaults);
-  }
-}
-
-function writeSettingsFile(filePath, settings) {
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const payload = `${JSON.stringify(settings, null, 2)}\n`;
-  const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  try {
-    writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 });
-    renameSync(tmp, filePath);
-  } catch (err) {
-    try { unlinkSync(tmp); } catch {}
-    throw err;
-  }
-}
-
 export function createMemoryManager({
   home,
   maxEntries = DEFAULT_MAX_ENTRIES,
   maxPromptChars = DEFAULT_MAX_PROMPT_CHARS,
-  defaultSettings = DEFAULT_SETTINGS,
 } = {}) {
   if (!home || typeof home !== 'string') throw new TypeError('local-memory: home directory is required');
   const limitEntries = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MAX_ENTRIES;
   const limitPromptChars = Number.isInteger(maxPromptChars) && maxPromptChars > 0 ? maxPromptChars : DEFAULT_MAX_PROMPT_CHARS;
-  const defaults = normalizeSettings(defaultSettings, DEFAULT_SETTINGS);
   const baseDir = join(home, 'memories');
   const globalPath = join(baseDir, 'global.md');
-  const settingsPath = join(baseDir, 'settings.json');
   const projectPathFor = (cwd) => (cwd ? join(baseDir, 'projects', `${hashCwd(cwd)}.md`) : null);
   const projectHeader = (cwd) => `# Project Memory\n<!-- cwd: ${resolve(cwd)} -->`;
 
   return {
     baseDir,
     globalPath,
-    settingsPath,
     projectPathFor,
     projectHeader,
-    getSettings: () => readSettingsFile(settingsPath, defaults),
-    updateSettings(patch = {}) {
-      const current = readSettingsFile(settingsPath, defaults);
-      const next = {
-        enabled: typeof patch?.enabled === 'boolean' ? patch.enabled : current.enabled,
-        autoExtract: typeof patch?.autoExtract === 'boolean' ? patch.autoExtract : current.autoExtract,
-      };
-      writeSettingsFile(settingsPath, next);
-      return next;
-    },
     readGlobal: () => readStore(globalPath),
     readProject: (cwd) => (cwd ? readStore(projectPathFor(cwd)) : { entries: [], forgotten: [] }),
     rememberGlobal(raw, sessionId = 'manual') {
@@ -359,144 +479,14 @@ export function createMemoryManager({
 }
 
 function extractRoute(event) {
-  const provider = event?.data?.provider ?? event?.data?.route?.provider;
-  const model = event?.data?.model ?? event?.data?.route?.model;
+  const headerConfig = event?.data?.header?.config;
+  const provider = headerConfig?.provider ?? event?.data?.provider ?? event?.data?.route?.provider;
+  const model = headerConfig?.model ?? event?.data?.model ?? event?.data?.route?.model;
   if (typeof provider === 'string' && provider && typeof model === 'string' && model) {
     return { provider, model };
   }
   return null;
 }
-
-function parseSettingsPatch(value) {
-  if (value === undefined || value === null) return {};
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('localMemory: settings patch must be an object');
-  }
-  const patch = {};
-  if (value.enabled !== undefined) {
-    if (typeof value.enabled !== 'boolean') throw new TypeError('localMemory: enabled must be a boolean');
-    patch.enabled = value.enabled;
-  }
-  if (value.autoExtract !== undefined) {
-    if (typeof value.autoExtract !== 'boolean') throw new TypeError('localMemory: autoExtract must be a boolean');
-    patch.autoExtract = value.autoExtract;
-  }
-  return patch;
-}
-
-function parseSettingsValue(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new TypeError('localMemory: settings result must be an object');
-  }
-  if (typeof value.enabled !== 'boolean' || typeof value.autoExtract !== 'boolean') {
-    throw new TypeError('localMemory: settings result must contain boolean enabled and autoExtract');
-  }
-  return { enabled: value.enabled, autoExtract: value.autoExtract };
-}
-
-function makeStrictCodec(typeSymbol, parseFn, jsonSchema) {
-  const schema = Object.freeze({ parse: parseFn });
-  return Object.freeze({
-    mode: 'strict',
-    typeSymbol,
-    schema,
-    create: () => schema,
-    jsonSchema,
-  });
-}
-
-export function createHostTypertContribution() {
-  const patchCodec = makeStrictCodec(
-    `${LOCAL_MEMORY_PACKAGE}#LocalMemorySettingsPatch`,
-    parseSettingsPatch,
-    {
-      type: 'object',
-      properties: {
-        enabled: { type: 'boolean' },
-        autoExtract: { type: 'boolean' },
-      },
-      additionalProperties: false,
-    },
-  );
-  const resultCodec = makeStrictCodec(
-    `${LOCAL_MEMORY_PACKAGE}#LocalMemorySettings`,
-    parseSettingsValue,
-    {
-      type: 'object',
-      properties: {
-        enabled: { type: 'boolean' },
-        autoExtract: { type: 'boolean' },
-      },
-      required: ['enabled', 'autoExtract'],
-      additionalProperties: false,
-    },
-  );
-  return {
-    package: LOCAL_MEMORY_PACKAGE,
-    face: 'host',
-    model: {},
-    schemas: [],
-    invocations: [
-      {
-        id: `${LOCAL_MEMORY_PACKAGE}#${LOCAL_MEMORY_REMOTE_SERVICE}/getSettings`,
-        service: LOCAL_MEMORY_REMOTE_SERVICE,
-        namespace: LOCAL_MEMORY_REMOTE_SERVICE,
-        method: 'getSettings',
-        invocation: { kind: 'direct' },
-        parameters: [],
-        result: resultCodec,
-      },
-      {
-        id: `${LOCAL_MEMORY_PACKAGE}#${LOCAL_MEMORY_REMOTE_SERVICE}/updateSettings`,
-        service: LOCAL_MEMORY_REMOTE_SERVICE,
-        namespace: LOCAL_MEMORY_REMOTE_SERVICE,
-        method: 'updateSettings',
-        invocation: { kind: 'direct' },
-        parameters: [
-          {
-            name: 'patch',
-            wire: 'patch',
-            source: 'json',
-            acceptsUndefined: true,
-            codec: patchCodec,
-          },
-        ],
-        result: resultCodec,
-      },
-    ],
-  };
-}
-
-class LocalMemoryRemoteService {
-  constructor(getSettings, updateSettings) {
-    this._getSettings = getSettings;
-    this._updateSettings = updateSettings;
-    this.typertRemote = Object.freeze({
-      service: this,
-      serviceKey: LOCAL_MEMORY_REMOTE_SERVICE,
-      namespace: LOCAL_MEMORY_REMOTE_SERVICE,
-    });
-  }
-
-  async getSettings() {
-    return this._getSettings();
-  }
-
-  async updateSettings(patch = {}) {
-    return this._updateSettings(parseSettingsPatch(patch));
-  }
-}
-
-Object.defineProperty(LocalMemoryRemoteService.prototype, REMOTE_METHOD_DESCRIPTOR, {
-  configurable: true,
-  value: Object.freeze({
-    version: 1,
-    methods: Object.freeze([
-      Object.freeze({ method: 'getSettings', invocation: Object.freeze({ kind: 'direct' }) }),
-      Object.freeze({ method: 'updateSettings', invocation: Object.freeze({ kind: 'direct' }) }),
-    ]),
-  }),
-});
 
 export function apply(ctx, config = {}) {
   const debounceMs = Number.isFinite(config.debounceMs) ? Math.max(0, config.debounceMs) : DEFAULT_DEBOUNCE_MS;
@@ -506,25 +496,18 @@ export function apply(ctx, config = {}) {
       ? { provider: config.provider, model: config.model }
       : null;
 
-  const defaultSettings = normalizeSettings(
-    {
-      enabled: config.enabled !== undefined ? Boolean(config.enabled) : undefined,
-      autoExtract: config.autoExtract !== undefined ? Boolean(config.autoExtract) : undefined,
-    },
-    DEFAULT_SETTINGS,
-  );
+  const isEnabled = () => readVolatileBool(config.enabled, DEFAULT_SETTINGS.enabled);
+  const isAutoExtract = () => readVolatileBool(config.autoExtract, DEFAULT_SETTINGS.autoExtract);
 
   const manager = createMemoryManager({
     home: ctx.profileContext.home,
     maxEntries: config.maxEntries,
     maxPromptChars: config.maxPromptChars,
-    defaultSettings,
   });
 
   const states = new Map();
   const models = new Map();
   let disposed = false;
-  let currentSettings = manager.getSettings();
 
   const cancelPending = (st) => {
     if (st.timer) { clearTimeout(st.timer); st.timer = null; }
@@ -535,43 +518,25 @@ export function apply(ctx, config = {}) {
     for (const st of states.values()) {
       cancelPending(st);
       st.pending.length = 0;
+      st.curUser = '';
+      st.curAssistant = '';
+      st.skipTurn = true;
     }
   };
 
-  const getSettings = () => {
-    currentSettings = manager.getSettings();
-    return { ...currentSettings };
-  };
-
-  const updateSettings = (patch = {}) => {
-    const next = manager.updateSettings(patch);
-    currentSettings = next;
-    if (!next.enabled || !next.autoExtract) cancelAllPending();
-    return { ...next };
-  };
-
-  const remoteService = new LocalMemoryRemoteService(getSettings, updateSettings);
-  if (typeof ctx.provide === 'function') {
-    ctx.provide(LOCAL_MEMORY_REMOTE_SERVICE, remoteService);
-  }
-  if (typeof ctx.set === 'function') {
-    if (typeof ctx.get !== 'function' || ctx.get(LOCAL_MEMORY_REMOTE_SERVICE) !== remoteService) {
-      ctx.set(LOCAL_MEMORY_REMOTE_SERVICE, remoteService);
-    }
-  } else {
-    ctx[LOCAL_MEMORY_REMOTE_SERVICE] = remoteService;
-  }
-
-  let disposeTypert = null;
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['typert'], (typertCtx) => {
-      if (typeof typertCtx?.typert?.register === 'function') {
-        typertCtx.typert.register(createHostTypertContribution());
+    ctx.inject(['settings'], (child) => {
+      if (typeof child?.settings?.configure === 'function') {
+        child.effect(() => child.settings.configure({ auto: false }, ctx.fiber));
       }
     });
-  } else if (typeof ctx.typert?.register === 'function') {
-    disposeTypert = ctx.typert.register(createHostTypertContribution());
   }
+
+  ctx.on('loader/volatile-update', () => {
+    if (!isEnabled() || !isAutoExtract()) {
+      cancelAllPending();
+    }
+  });
 
   const getState = (session) => {
     let st = states.get(session.id);
@@ -585,7 +550,7 @@ export function apply(ctx, config = {}) {
   };
 
   const schedule = (sessionId, st) => {
-    if (disposed || !currentSettings.enabled || !currentSettings.autoExtract || !st.pending.length || !st.cwd) return;
+    if (disposed || !isEnabled() || !isAutoExtract() || !st.pending.length || !st.cwd) return;
     if (st.timer) clearTimeout(st.timer);
     st.timer = setTimeout(() => {
       st.timer = null;
@@ -629,7 +594,7 @@ export function apply(ctx, config = {}) {
   }
 
   async function runExtraction(sessionId, st) {
-    if (disposed || st.running || !currentSettings.enabled || !currentSettings.autoExtract || !st.pending.length || !st.cwd) return;
+    if (disposed || st.running || !isEnabled() || !isAutoExtract() || !st.pending.length || !st.cwd) return;
     const model = configuredRoute || models.get(sessionId);
     if (!model?.provider || !model?.model) return;
     const batch = st.pending.splice(0);
@@ -652,15 +617,19 @@ export function apply(ctx, config = {}) {
         sessionId,
         ac.signal,
       );
-      if (!stream || ac.signal.aborted || disposed || !currentSettings.enabled || !currentSettings.autoExtract) return;
+      if (!stream || ac.signal.aborted || disposed || !isEnabled() || !isAutoExtract()) return;
       let out = '';
+      let blockEndText = '';
       for await (const c of stream) {
-        if (ac.signal.aborted || disposed || !currentSettings.enabled || !currentSettings.autoExtract) return;
+        if (ac.signal.aborted || disposed || !isEnabled() || !isAutoExtract()) return;
         if (c?.type === 'finish' && (c.reason?.kind === 'error' || c.reason?.kind === 'aborted')) return;
         if (c?.type === 'text-delta' && typeof c.text === 'string') out += c.text;
+        else if (c?.type === 'block-end' && c.block?.type === 'text' && typeof c.block.text === 'string') {
+          blockEndText += c.block.text;
+        }
       }
-      if (ac.signal.aborted || disposed || !currentSettings.enabled || !currentSettings.autoExtract) return;
-      const parsed = parseExtraction(out);
+      if (ac.signal.aborted || disposed || !isEnabled() || !isAutoExtract()) return;
+      const parsed = parseExtraction(out || blockEndText);
       if (parsed.length) manager.upsertAutoProject(st.cwd, parsed, sessionId);
     } catch {
       // Safe failure: never block or crash main task
@@ -668,7 +637,7 @@ export function apply(ctx, config = {}) {
       clearTimeout(timeoutHandle);
       st.running = false;
       if (st.abort === ac) st.abort = null;
-      if (!disposed && currentSettings.enabled && currentSettings.autoExtract && st.pending.length) schedule(sessionId, st);
+      if (!disposed && isEnabled() && isAutoExtract() && st.pending.length) schedule(sessionId, st);
     }
   }
 
@@ -681,7 +650,7 @@ export function apply(ctx, config = {}) {
         if (isSkippedSession(session)) return '';
         const cur = agent?.model?.current?.();
         if (session?.id && cur?.provider && cur?.model) models.set(session.id, { provider: cur.provider, model: cur.model });
-        if (!currentSettings.enabled) return '';
+        if (!isEnabled()) return '';
         return manager.formatPrompt(session?.header?.cwd);
       } catch {
         return '';
@@ -692,12 +661,12 @@ export function apply(ctx, config = {}) {
   ctx.on('session/event', (session, event) => {
     try {
       if (disposed || !event || event.replayed || event.data?.replayed || session?.replaying || isSkippedSession(session)) return;
-      if (event.type === 'request/header') {
+      if (event.type === 'request/header' || event.type === 'request/context') {
         const route = extractRoute(event);
         if (route) models.set(session.id, route);
         return;
       }
-      if (!currentSettings.enabled) return;
+      if (!isEnabled()) return;
       const st = getState(session);
       if (event.type === 'user/message') {
         if (event.data?.source?.kind !== 'user') return;
@@ -722,7 +691,7 @@ export function apply(ctx, config = {}) {
           st.skipTurn = true; st.curUser = ''; st.curAssistant = '';
           return;
         }
-        if (!currentSettings.autoExtract) {
+        if (!isAutoExtract()) {
           st.skipTurn = true; st.curUser = ''; st.curAssistant = '';
           return;
         }
@@ -730,13 +699,13 @@ export function apply(ctx, config = {}) {
         st.curUser = text.slice(0, MAX_TURN_TEXT);
         st.curAssistant = '';
       } else if (event.type === 'assistant/message') {
-        if (!currentSettings.autoExtract || st.skipTurn || !st.curUser) return;
+        if (!isAutoExtract() || st.skipTurn || !st.curUser || event.data?.interrupted) return;
         const text = extractText(event.data?.message?.content);
         if (text) st.curAssistant = text.slice(0, MAX_TURN_TEXT);
       } else if (event.type === 'turn/end') {
         const { curUser, curAssistant, skipTurn } = st;
         st.curUser = ''; st.curAssistant = ''; st.skipTurn = false;
-        if (!currentSettings.autoExtract || event.data?.reason?.kind !== 'completed' || skipTurn || !curUser || !curAssistant || !st.cwd) return;
+        if (!isAutoExtract() || event.data?.reason?.kind !== 'completed' || skipTurn || !curUser || !curAssistant || !st.cwd) return;
         st.pending.push({ user: curUser, assistant: curAssistant });
         if (st.pending.length > 6) st.pending.splice(0, st.pending.length - 6);
         schedule(session.id, st);
@@ -748,10 +717,6 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => () => {
     disposed = true;
-    if (typeof disposeTypert === 'function') {
-      try { disposeTypert(); } catch {}
-      disposeTypert = null;
-    }
     for (const st of states.values()) cancelPending(st);
     states.clear();
     models.clear();
