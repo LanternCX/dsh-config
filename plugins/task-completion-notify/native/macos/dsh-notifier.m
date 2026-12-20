@@ -117,8 +117,15 @@ static NSString *SanitizeUrl(NSString *raw) {
       return;
     }
     if (s.authorizationStatus == UNAuthorizationStatusNotDetermined) {
+      NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+      NSArray<NSRunningApplication *> *running = bid ? [NSRunningApplication runningApplicationsWithBundleIdentifier:bid] : @[];
+      if (running.count > 1) {
+        [self emitAck:NO auth:s.authorizationStatus alert:s.alertSetting style:s.alertStyle error:@"permission-pending"];
+        [self terminateSoon];
+        return;
+      }
       dispatch_async(dispatch_get_main_queue(), ^{
-        [self performSelector:@selector(finishLinger) withObject:nil afterDelay:30.0];
+        [self performSelector:@selector(finishLinger) withObject:nil afterDelay:600.0];
       });
       [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
                             completionHandler:^(BOOL granted, NSError *err) {

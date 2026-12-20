@@ -75,7 +75,7 @@ Host（[index.mjs](./index.mjs)）调用 `settings.configure({ auto: false }, ct
 ### 2. macOS 原生通知（[native/macos.mjs](./native/macos.mjs)）
 
 - **产物目录**：`${DSH_HOME:-~/.dsh}/runtime/task-completion-notify/DeepSeek Harness Notifier.app`
-- 当 helper 可执行文件缺失、Bundle ID 变更或源码/模板更新（基于文件 `mtime` 判断）时，自动复制已安装 DSH 的 `icon.icns`、生成 `Contents/Info.plist`（Bundle ID：`com.lanterncx.dsh.web-notifier`）、调用 `/usr/bin/clang -fobjc-arc -framework Cocoa -framework UserNotifications` 编译 [native/macos/dsh-notifier.m](./native/macos/dsh-notifier.m)、执行 best-effort ad-hoc `codesign` 并调用 `lsregister -f` 注册。
+- 当 helper 可执行文件缺失、Bundle ID 变更或源码/模板更新（基于文件 `mtime` 判断）时，自动复制已安装 DSH 的 `icon.icns`、生成 `Contents/Info.plist`（Bundle ID：`com.lanterncx.dsh.notify`）、调用 `/usr/bin/clang -fobjc-arc -framework Cocoa -framework UserNotifications` 编译 [native/macos/dsh-notifier.m](./native/macos/dsh-notifier.m)、执行 best-effort ad-hoc `codesign` 并调用 `lsregister -f` 注册。
 - 使用 `UNUserNotificationCenter` 投递可见原生通知：首次发送时自动拉起 macOS 系统授权弹窗（「允许 DeepSeek Harness 发送通知」）；仅在系统确认 `authorized && alertEnabled` 时才返回 `{"ok":true}`，未授权或横幅被关闭时诚实返回失败并由前端自动回退至浏览器 `Notification` 或页内 Toast。
 - 带 `openUrl` 的通知在收到 ack 后由 Node 立即释放等待，helper 短暂驻留监听即时点击，退出后通知中心也可重新拉起 `.app` 通过 `didReceiveNotificationResponse` 打开目标会话。
 - 若未见横幅，请检查 macOS「系统设置 → 通知 → DeepSeek Harness」确认已允许通知且样式为「横幅」或「提醒」，并确认未开启勿扰/专注模式。

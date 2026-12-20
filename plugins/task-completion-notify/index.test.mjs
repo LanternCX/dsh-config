@@ -430,13 +430,13 @@ test('Real macOS UNUserNotificationCenter helper build, visibility gate, and HTT
       queueMicrotask(() => child.stdout.emit('data', Buffer.from(ackJson + '\n')));
       return child;
     };
-    const paths = await ensureMacosHelper({ env: { ...process.env, DSH_HOME: tmp } });
+    const paths = await ensureMacosHelper({ env: { ...process.env, DSH_HOME: tmp }, bundleId: 'com.lanterncx.dsh.notify.test' });
     assert.equal(fs.existsSync(paths.binaryPath), true);
-    assert.equal(fs.readFileSync(paths.plistPath, 'utf8').includes('com.lanterncx.dsh.web-notifier'), true);
+    assert.equal(fs.readFileSync(paths.plistPath, 'utf8').includes('com.lanterncx.dsh.notify.test'), true);
 
-    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, spawn: fakeSpawn('{"ok":true,"authorized":false,"alertEnabled":false}') })).ok, false);
-    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, spawn: fakeSpawn('{"ok":true,"authorized":true,"alertEnabled":false}') })).ok, false);
-    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, spawn: fakeSpawn('{"ok":true,"authorized":true,"alertEnabled":true}') })).ok, true);
+    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, bundleId: 'com.lanterncx.dsh.notify.test', spawn: fakeSpawn('{"ok":true,"authorized":false,"alertEnabled":false}') })).ok, false);
+    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, bundleId: 'com.lanterncx.dsh.notify.test', spawn: fakeSpawn('{"ok":true,"authorized":true,"alertEnabled":false}') })).ok, false);
+    assert.equal((await sendMacosNotification({ title: 'T', body: 'B' }, { env: { ...process.env, DSH_HOME: tmp }, bundleId: 'com.lanterncx.dsh.notify.test', spawn: fakeSpawn('{"ok":true,"authorized":true,"alertEnabled":true}') })).ok, true);
 
     // 2. Real macOS UNUserNotificationCenter --check-auth returns real OS authorization status
     const raw = execFileSync(paths.binaryPath, ['--check-auth'], { encoding: 'utf8', timeout: 8000 }).trim();

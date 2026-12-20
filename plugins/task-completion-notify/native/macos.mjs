@@ -11,7 +11,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const SOURCE_PATH = path.join(DIR, 'macos', 'dsh-notifier.m');
 const PLIST_TEMPLATE = path.join(DIR, 'macos', 'Info.plist.template');
 const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
-const BUNDLE_ID = 'com.lanterncx.dsh.web-notifier';
+const DEFAULT_BUNDLE_ID = 'com.lanterncx.dsh.notify';
 const APP_NAME = 'DeepSeek Harness';
 const EXEC_NAME = 'dsh-notifier';
 
@@ -56,10 +56,11 @@ function mtimeMs(filePath) {
 
 export async function ensureMacosHelper(options = {}) {
   const paths = resolveMacosAppPaths(options);
+  const bundleId = options.bundleId || DEFAULT_BUNDLE_ID;
   const run = options.execFile ?? ((cmd, args, opts) => execFileAsync(cmd, args, opts));
   const binMtime = mtimeMs(paths.binaryPath);
   const srcMtime = Math.max(mtimeMs(SOURCE_PATH), mtimeMs(PLIST_TEMPLATE));
-  const plistOk = fs.existsSync(paths.plistPath) && fs.readFileSync(paths.plistPath, 'utf8').includes(BUNDLE_ID);
+  const plistOk = fs.existsSync(paths.plistPath) && fs.readFileSync(paths.plistPath, 'utf8').includes(bundleId);
   if (binMtime > 0 && binMtime >= srcMtime && plistOk) return paths;
 
   fs.mkdirSync(paths.macOSDir, { recursive: true });
@@ -72,7 +73,7 @@ export async function ensureMacosHelper(options = {}) {
     .replaceAll('{{APP_NAME}}', APP_NAME)
     .replaceAll('{{EXECUTABLE_NAME}}', EXEC_NAME)
     .replaceAll('{{ICON_FILE}}', dshIcon ? 'icon.icns' : '')
-    .replaceAll('{{BUNDLE_ID}}', BUNDLE_ID)
+    .replaceAll('{{BUNDLE_ID}}', bundleId)
     .replaceAll('{{VERSION}}', '0.1.0');
   fs.writeFileSync(paths.plistPath, plist, 'utf8');
 

@@ -130,7 +130,7 @@ async function run() {
   // real visible banners from un-authorized silent drops.
   let macAuth = { ok: false, authStatus: -1, alertSetting: -1 };
   if (process.platform === 'darwin') {
-    const paths = await ensureMacosHelper({ env: { ...process.env, DSH_HOME: tmpHome } });
+    const paths = await ensureMacosHelper({ env: { ...process.env, DSH_HOME: tmpHome }, bundleId: 'com.lanterncx.dsh.notify.test' });
     macAuth = JSON.parse(execFileSync(paths.binaryPath, ['--check-auth'], { encoding: 'utf8', timeout: 8000 }).trim());
     console.log(`INFO macOS UNUserNotificationCenter --check-auth: ${JSON.stringify(macAuth)}`);
   }
