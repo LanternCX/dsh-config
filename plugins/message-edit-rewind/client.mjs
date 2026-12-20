@@ -1,9 +1,28 @@
+export const PACKAGE_ID = 'dsh-plugin-message-edit-rewind';
 export const name = 'message-edit-rewind-client';
 export const NS = 'messageEditRewind';
 export const SETTINGS_NAMESPACE = 'message-edit-rewind';
 export const STORAGE_KEY = 'dsh:message-edit-rewind:enabled';
 
-export const inject = ['slots', 'locale'];
+export const inject = [
+  'remote',
+  'slots',
+  'locale',
+  'commandUi',
+  'conversation',
+  'contextMenus',
+];
+
+export const UI_INJECT = ['remote.session', ...inject.slice(1)];
+
+export const REMOTE_CONTRIBUTION = Object.freeze({
+  package: PACKAGE_ID,
+  descriptors: Object.freeze([]),
+  methods: Object.freeze(Object.create(null)),
+  resolve() {
+    return { descriptors: this.descriptors, methods: this.methods };
+  },
+});
 
 export const locales = {
   en: {
@@ -46,18 +65,69 @@ export const locales = {
   },
 };
 
+function interpolate(template, params) {
+  if (!params || typeof template !== 'string') return template;
+  return template.replace(/\{(\w+)\}/g, (_, key) =>
+    params[key] !== undefined ? String(params[key]) : `{${key}}`,
+  );
+}
+
+function createTranslator(ctx) {
+  if (ctx?.locale && typeof ctx.locale.bind === 'function') {
+    return ctx.locale.bind(NS);
+  }
+  return (key, params) => interpolate(locales.en[key] ?? key, params);
+}
+
 export function extractNodeText(node) {
   if (!node) return '';
   if (typeof node.text === 'string') return node.text.trim();
-  const blocks = node.content ?? node.data?.content ?? node.message?.content;
+  if (typeof node.data?.text === 'string') return node.data.text.trim();
+  const blocks =
+    node.content ??
+    node.blocks ??
+    node.data?.content ??
+    node.data?.blocks ??
+    node.message?.content;
   if (Array.isArray(blocks)) {
     return blocks
-      .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+      .filter((b) => (b?.type === 'text' || b?.kind === 'text') && typeof b.text === 'string')
       .map((b) => b.text)
       .join('\n')
       .trim();
   }
   return '';
+}
+
+function resolveUserMessageFromSnapshot(snapshot, messageId, seq) {
+  const values = snapshot?.nodes instanceof Map
+    ? snapshot.nodes.values()
+    : Array.isArray(snapshot?.nodes)
+      ? snapshot.nodes
+      : null;
+  if (!values) return null;
+
+  let turnCounter = 0;
+  for (const node of values) {
+    if (!node) continue;
+    const isUser =
+      node.kind === 'user-message' ||
+      node.kind === 'user' ||
+      node.role === 'user' ||
+      node.type === 'user/message';
+    if (!isUser) continue;
+    turnCounter += 1;
+    const idMatch = messageId != null && (node.messageId === messageId || node.id === messageId);
+    const seqMatch = seq != null && node.seq === seq;
+    if (idMatch || seqMatch) {
+      return {
+        turnIndex: node.turnIndex ?? turnCounter,
+        seq: node.seq ?? seq ?? null,
+        text: extractNodeText(node),
+      };
+    }
+  }
+  return null;
 }
 
 export function buildHostCommand(mode, turnIndex, draftText) {
@@ -72,6 +142,7 @@ export function buildHostCommand(mode, turnIndex, draftText) {
 
 export function createSettingsStore(ctx) {
   let enabled = true;
+  let snapshot = Object.freeze({ enabled });
   const listeners = new Set();
 
   try {
@@ -79,6 +150,7 @@ export function createSettingsStore(ctx) {
       const saved = globalThis.localStorage.getItem(STORAGE_KEY);
       if (saved === 'false') enabled = false;
       if (saved === 'true') enabled = true;
+      snapshot = Object.freeze({ enabled });
     }
   } catch {
     // Ignore storage access errors.
@@ -87,6 +159,17 @@ export function createSettingsStore(ctx) {
   const scope = typeof ctx?.settingsScope?.bind === 'function'
     ? ctx.settingsScope.bind({ namespace: SETTINGS_NAMESPACE })
     : null;
+
+  function notify() {
+    snapshot = Object.freeze({ enabled });
+    for (const listener of listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Never break listener loop.
+      }
+    }
+  }
 
   let unbindScope = null;
   if (scope && typeof scope.subscribe === 'function') {
@@ -106,20 +189,9 @@ export function createSettingsStore(ctx) {
     unbindScope = scope.subscribe(syncFromScope);
   }
 
-  function notify() {
-    const snapshot = { enabled };
-    for (const listener of listeners) {
-      try {
-        listener(snapshot);
-      } catch {
-        // Never break listener loop.
-      }
-    }
-  }
-
   return {
     getSnapshot() {
-      return { enabled };
+      return snapshot;
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -156,7 +228,18 @@ export function createSettingsStore(ctx) {
   };
 }
 
-async function dispatchHostCommand(ctx, sessionId, mode, turnIndex, draftText) {
+function unwrapRemoteResult(result, commandText) {
+  if (result && typeof result === 'object' && result.ok === false) {
+    return {
+      ok: false,
+      code: result.error?.code ?? 'remote-error',
+      message: result.error?.message ?? String(result.error ?? 'Failed to dispatch host command'),
+    };
+  }
+  return { ok: true, transport: 'remote.session', command: commandText };
+}
+
+export async function dispatchHostCommand(ctx, sessionId, mode, turnIndex, draftText) {
   const commandText = buildHostCommand(mode, turnIndex, draftText);
   if (!commandText) {
     return { ok: false, code: 'empty-draft', message: 'Edited message cannot be empty' };
@@ -164,11 +247,20 @@ async function dispatchHostCommand(ctx, sessionId, mode, turnIndex, draftText) {
 
   const remoteSession = ctx?.remote?.session;
   if (remoteSession && typeof remoteSession.sendMessage === 'function') {
-    await remoteSession.sendMessage(sessionId, {
+    const result = await remoteSession.sendMessage(sessionId, {
       content: [{ type: 'text', text: commandText }],
       source: { kind: 'user' },
     });
-    return { ok: true, transport: 'remote.session', command: commandText };
+    return unwrapRemoteResult(result, commandText);
+  }
+
+  if (remoteSession && typeof remoteSession.send === 'function') {
+    const result = await remoteSession.send({
+      sessionId,
+      content: [{ type: 'text', text: commandText }],
+      source: { kind: 'user' },
+    });
+    return unwrapRemoteResult(result, commandText);
   }
 
   if (ctx?.conversation && typeof ctx.conversation.sendMessage === 'function') {
@@ -305,15 +397,31 @@ export function createClientComponents(React) {
   };
 
   function UserMessageActions(props) {
-    const { sessionId, messageId, seq, turnIndex, text, node, controller, settings, t } = props;
+    const {
+      sessionId,
+      messageId,
+      seq,
+      turnIndex,
+      text,
+      node,
+      useChat,
+      controller,
+      settings,
+      t,
+      fallbackT,
+    } = props;
     const pref = useStore(settings.subscribe, settings.getSnapshot);
+    const fromChat = typeof useChat === 'function'
+      ? useChat((snapshot) => resolveUserMessageFromSnapshot(snapshot, messageId, seq))
+      : null;
     if (!pref.enabled) return null;
 
-    const resolvedText = text ?? extractNodeText(node);
+    const resolvedText = text ?? (extractNodeText(node) || fromChat?.text || '');
     const resolvedId = messageId ?? node?.id ?? node?.messageId ?? null;
-    const resolvedSeq = seq ?? node?.seq ?? null;
-    const resolvedTurn = turnIndex ?? node?.turnIndex ?? null;
-    const label = (key, fallback) => (typeof t === 'function' ? t(key) : fallback);
+    const resolvedSeq = seq ?? node?.seq ?? fromChat?.seq ?? null;
+    const resolvedTurn = turnIndex ?? node?.turnIndex ?? fromChat?.turnIndex ?? null;
+    const translate = typeof t === 'function' ? t : fallbackT;
+    const label = (key, fallback) => (typeof translate === 'function' ? translate(key) : fallback);
 
     return h(
       'span',
@@ -357,7 +465,7 @@ export function createClientComponents(React) {
   }
 
   function RewindDraftDock(props) {
-    const { sessionId, controller, settings, t } = props;
+    const { sessionId, controller, settings, t, fallbackT } = props;
     const pref = useStore(settings.subscribe, settings.getSnapshot);
     const draft = useStore(
       controller.subscribe,
@@ -365,7 +473,11 @@ export function createClientComponents(React) {
     );
     if (!pref.enabled || !draft) return null;
 
-    const label = (key, fallback) => (typeof t === 'function' ? t(key, { turn: draft.turnIndex ?? 'last' }) : fallback);
+    const translate = typeof t === 'function' ? t : fallbackT;
+    const label = (key, fallback) =>
+      (typeof translate === 'function'
+        ? translate(key, { turn: draft.turnIndex ?? 'last' })
+        : fallback);
     const isEdit = draft.mode === 'edit';
 
     return h(
@@ -375,7 +487,8 @@ export function createClientComponents(React) {
         style: {
           padding: '10px 12px',
           borderRadius: '8px',
-          border: '1px solid var(--border-color, #d0d7de)',
+          border: '1px solid var(--dsw-alias-border-l3, var(--border-color, #d0d7de))',
+          background: 'var(--dsw-alias-bg-layer-1, transparent)',
           marginBottom: '8px',
           display: 'flex',
           flexDirection: 'column',
@@ -397,11 +510,28 @@ export function createClientComponents(React) {
             disabled: draft.busy,
             placeholder: label('dock.placeholder', 'Edit your message...'),
             onChange: (e) => controller.updateDraft(sessionId, e.target.value),
+            onKeyDown: (e) => {
+              if (e.key === 'Escape' && !draft.busy) {
+                e.preventDefault();
+                controller.cancelDraft(sessionId);
+              } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !draft.busy) {
+                e.preventDefault();
+                void controller.submitDraft(sessionId);
+              }
+            },
             style: { width: '100%', resize: 'vertical', padding: '6px 8px', fontFamily: 'inherit' },
           })
         : null,
       draft.error
-        ? h('div', { className: 'dsh-mer-error', style: { color: '#cf222e', fontSize: '12px' } }, draft.error)
+        ? h(
+            'div',
+            {
+              className: 'dsh-mer-error',
+              role: 'alert',
+              style: { color: 'var(--dsw-alias-state-error-primary, #cf222e)', fontSize: '12px' },
+            },
+            draft.error,
+          )
         : null,
       h(
         'div',
@@ -435,9 +565,10 @@ export function createClientComponents(React) {
   }
 
   function MessageEditRewindSettingRow(props) {
-    const { settings, t } = props;
+    const { settings, t, fallbackT } = props;
     const pref = useStore(settings.subscribe, settings.getSnapshot);
-    const label = (key, fallback) => (typeof t === 'function' ? t(key) : fallback);
+    const translate = typeof t === 'function' ? t : fallbackT;
+    const label = (key, fallback) => (typeof translate === 'function' ? translate(key) : fallback);
 
     return h(
       'div',
@@ -486,147 +617,213 @@ export function createClientComponents(React) {
   };
 }
 
-export function apply(ctx, options = {}) {
+function registerEffect(ctx, factory, label) {
+  if (typeof ctx?.effect === 'function') {
+    ctx.effect(factory, label);
+    return;
+  }
+  factory();
+}
+
+export function registerUi(ctx, options = {}) {
   const React = options.React ?? globalThis.React;
   const settings = createSettingsStore(ctx);
   const controller = createRewindClientController(ctx, settings);
-  const disposers = [];
 
-  if (ctx?.locale && typeof ctx.locale.register === 'function') {
-    const disposeLocale = ctx.locale.register(NS, locales);
-    if (typeof disposeLocale === 'function') disposers.push(disposeLocale);
-  }
+  registerEffect(ctx, () => ctx.locale.register(NS, locales), 'message-edit-rewind: dictionaries');
+  const t = createTranslator(ctx);
 
-  if (ctx?.commandUi && typeof ctx.commandUi.register === 'function') {
-    const disposeEditCmd = ctx.commandUi.register({
-      name: 'edit',
-      description: locales.en['command.editDesc'],
-      run: ({ sessionId, args }) => {
-        if (!sessionId) return;
-        controller.openDraft(sessionId, {
-          mode: 'edit',
-          originalText: typeof args === 'string' ? args : '',
-        });
-      },
-    });
-    if (typeof disposeEditCmd === 'function') disposers.push(disposeEditCmd);
+  registerEffect(
+    ctx,
+    () => () => {
+      controller.dispose();
+      settings.dispose();
+    },
+    'message-edit-rewind: state lifecycle',
+  );
 
-    const disposeRewindCmd = ctx.commandUi.register({
-      name: 'rewind',
-      description: locales.en['command.rewindDesc'],
-      run: ({ sessionId, args }) => {
-        if (!sessionId) return;
-        const parsed = typeof args === 'string' && /^#?(\d+)$/.test(args.trim())
-          ? Number.parseInt(args.trim().replace(/^#/, ''), 10)
-          : null;
-        controller.openDraft(sessionId, {
-          mode: 'rewind',
-          turnIndex: parsed,
-        });
-      },
-    });
-    if (typeof disposeRewindCmd === 'function') disposers.push(disposeRewindCmd);
-  }
-
-  if (ctx?.contextMenus && typeof ctx.contextMenus.register === 'function') {
-    const disposeMenu = ctx.contextMenus.register({
-      id: 'message-edit-rewind',
-      target: 'user-message',
-      items: (target) => {
-        if (!settings.getSnapshot().enabled || !target?.sessionId) return [];
-        return [
-          {
-            id: 'message-edit-rewind:edit',
-            label: locales.en['action.edit'],
-            onSelect: () => controller.openDraft(target.sessionId, {
-              mode: 'edit',
-              turnIndex: target.turnIndex ?? null,
-              messageId: target.messageId ?? null,
-              seq: target.seq ?? null,
-              originalText: target.text ?? extractNodeText(target.node),
-            }),
+  if (ctx.commandUi && typeof ctx.commandUi.register === 'function') {
+    registerEffect(
+      ctx,
+      () =>
+        ctx.commandUi.register({
+          name: 'edit',
+          label: () => t('action.edit'),
+          description: () => t('command.editDesc'),
+          available: () => settings.getSnapshot().enabled,
+          ui: {
+            kind: 'action',
+            run: (session) => {
+              const sessionId = session?.sessionId ?? session?.id;
+              if (!sessionId) return;
+              controller.openDraft(sessionId, {
+                mode: 'edit',
+                originalText: typeof session?.args === 'string' ? session.args : '',
+              });
+            },
           },
-          {
-            id: 'message-edit-rewind:rewind',
-            label: locales.en['action.rewind'],
-            onSelect: () => controller.openDraft(target.sessionId, {
-              mode: 'rewind',
-              turnIndex: target.turnIndex ?? null,
-              messageId: target.messageId ?? null,
-              seq: target.seq ?? null,
-              originalText: target.text ?? extractNodeText(target.node),
-            }),
+        }),
+      'message-edit-rewind: /edit command',
+    );
+
+    registerEffect(
+      ctx,
+      () =>
+        ctx.commandUi.register({
+          name: 'rewind',
+          label: () => t('action.rewind'),
+          description: () => t('command.rewindDesc'),
+          available: () => settings.getSnapshot().enabled,
+          ui: {
+            kind: 'action',
+            run: (session) => {
+              const sessionId = session?.sessionId ?? session?.id;
+              if (!sessionId) return;
+              const raw = typeof session?.args === 'string' ? session.args.trim() : '';
+              const parsed = /^#?(\d+)$/.test(raw)
+                ? Number.parseInt(raw.replace(/^#/, ''), 10)
+                : null;
+              controller.openDraft(sessionId, {
+                mode: 'rewind',
+                turnIndex: parsed,
+              });
+            },
           },
-        ];
-      },
-    });
-    if (typeof disposeMenu === 'function') disposers.push(disposeMenu);
+        }),
+      'message-edit-rewind: /rewind command',
+    );
   }
 
-  if (React && ctx?.slots && typeof ctx.slots.inject === 'function' && typeof ctx.slots.register === 'function') {
+  if (ctx.contextMenus && typeof ctx.contextMenus.register === 'function') {
+    registerEffect(
+      ctx,
+      () =>
+        ctx.contextMenus.register({
+          id: 'message-edit-rewind',
+          target: 'user-message',
+          order: 100,
+          observe: () => [ctx.locale, settings],
+          resolve: (target) => {
+            if (!settings.getSnapshot().enabled || !target?.sessionId) return [];
+            return [
+              {
+                id: 'message-edit-rewind:edit',
+                label: t('action.edit'),
+                run: () =>
+                  controller.openDraft(target.sessionId, {
+                    mode: 'edit',
+                    turnIndex: target.turnIndex ?? null,
+                    messageId: target.messageId ?? null,
+                    seq: target.seq ?? null,
+                    originalText: target.text ?? extractNodeText(target.node),
+                  }),
+              },
+              {
+                id: 'message-edit-rewind:rewind',
+                label: t('action.rewind'),
+                run: () =>
+                  controller.openDraft(target.sessionId, {
+                    mode: 'rewind',
+                    turnIndex: target.turnIndex ?? null,
+                    messageId: target.messageId ?? null,
+                    seq: target.seq ?? null,
+                    originalText: target.text ?? extractNodeText(target.node),
+                  }),
+              },
+            ];
+          },
+        }),
+      'message-edit-rewind: user message context menu',
+    );
+  }
+
+  if (React && ctx.slots && typeof ctx.slots.inject === 'function' && typeof ctx.slots.register === 'function') {
     const { UserMessageActions, RewindDraftDock, MessageEditRewindSettingRow } = createClientComponents(React);
 
-    // 1. Per-message action strip on user messages (if declared by host conversation UI).
-    const disposeUserActions = ctx.slots.inject('conversation.chat.user-actions', () =>
-      ctx.slots.register(
-        {
-          name: 'conversation.chat.user-actions',
-          id: 'message-edit-rewind',
-          order: 10,
-          locale: NS,
-          inject: () => ({ controller, settings }),
-        },
-        UserMessageActions,
-      ),
+    registerEffect(
+      ctx,
+      () =>
+        ctx.slots.inject('conversation.chat.user-actions', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.chat.user-actions',
+              id: 'message-edit-rewind',
+              order: 10,
+              locale: NS,
+              inject: () => ({ controller, settings, fallbackT: t }),
+            },
+            UserMessageActions,
+          ),
+        ),
+      'message-edit-rewind: user message actions',
     );
-    if (typeof disposeUserActions === 'function') disposers.push(disposeUserActions);
 
-    // 2. Composer dock for editing the draft & clicking Fork & Rerun / Fork & Rewind.
-    const disposeDock = ctx.slots.inject('conversation.input.dock', () =>
-      ctx.slots.register(
-        {
-          name: 'conversation.input.dock',
-          id: 'message-edit-rewind-draft',
-          order: 15,
-          locale: NS,
-          inject: () => ({ controller, settings }),
-        },
-        RewindDraftDock,
-      ),
+    registerEffect(
+      ctx,
+      () =>
+        ctx.slots.inject('conversation.input.dock', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.input.dock',
+              id: 'message-edit-rewind-draft',
+              order: 15,
+              locale: NS,
+              inject: () => ({ controller, settings, fallbackT: t }),
+            },
+            RewindDraftDock,
+          ),
+        ),
+      'message-edit-rewind: draft editor dock',
     );
-    if (typeof disposeDock === 'function') disposers.push(disposeDock);
 
-    // 3. Visible Settings -> General toggle row.
-    const disposeSettings = ctx.slots.inject('settings.general.item', () =>
-      ctx.slots.register(
-        {
-          name: 'settings.general.item',
-          id: 'message-edit-rewind',
-          order: 45,
-          locale: NS,
-          inject: () => ({ settings }),
-        },
-        MessageEditRewindSettingRow,
-      ),
+    registerEffect(
+      ctx,
+      () =>
+        ctx.slots.inject('settings.general.item', () =>
+          ctx.slots.register(
+            {
+              name: 'settings.general.item',
+              id: 'message-edit-rewind',
+              order: 45,
+              locale: NS,
+              inject: () => ({ settings, fallbackT: t }),
+            },
+            MessageEditRewindSettingRow,
+          ),
+        ),
+      'message-edit-rewind: settings toggle',
     );
-    if (typeof disposeSettings === 'function') disposers.push(disposeSettings);
   }
 
-  const cleanup = () => {
-    for (const fn of disposers.splice(0)) {
-      try {
-        fn();
-      } catch {
-        // Ignore cleanup errors.
-      }
-    }
-    controller.dispose();
-    settings.dispose();
+  return { controller, settings };
+}
+
+async function disposeHandle(handle) {
+  if (typeof handle === 'function') {
+    await handle();
+  } else if (handle && typeof handle.dispose === 'function') {
+    await handle.dispose();
+  }
+}
+
+export async function mountClient(ctx, contribution = REMOTE_CONTRIBUTION, options = {}) {
+  const disposeRemote = await ctx.remote.$mount(contribution);
+  const ui = ctx.inject(UI_INJECT, (scopedCtx) => {
+    registerUi(scopedCtx, options);
+  });
+  try {
+    await ui;
+  } catch (error) {
+    await disposeHandle(ui);
+    await disposeHandle(disposeRemote);
+    throw error;
+  }
+  return async () => {
+    await disposeHandle(ui);
+    await disposeHandle(disposeRemote);
   };
+}
 
-  if (typeof ctx?.effect === 'function') {
-    ctx.effect(() => cleanup, 'message-edit-rewind: client');
-  }
-
-  return { controller, settings, dispose: cleanup };
+export async function apply(ctx, options = {}) {
+  return await mountClient(ctx, REMOTE_CONTRIBUTION, options);
 }

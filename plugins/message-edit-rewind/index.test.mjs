@@ -152,26 +152,41 @@ test('apply handles /rewind list and plan-only /rewind via session/event', async
   cleanup();
 });
 
-test('client plugin registers user-actions, input dock, settings toggle, commands, and forks on submit', async () => {
+test('client plugin mounts via remote.$mount + ctx.inject, registers slots/commands/menus, and forks via remote.session', async () => {
   const clientMod = await import('./client.mjs');
+  const injectedSlots = [];
   const registeredSlots = [];
   const registeredCommands = [];
   const registeredMenus = [];
   const sentMessages = [];
+  const effects = [];
+  let mountedContribution = null;
+  let remoteDisposed = false;
+  let uiDisposed = false;
+  let injectedDeps = null;
   let localeReg = null;
-  let cleanup = null;
+
+  assert.deepEqual(clientMod.inject, [
+    'remote',
+    'slots',
+    'locale',
+    'commandUi',
+    'conversation',
+    'contextMenus',
+  ]);
 
   const fakeReact = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useSyncExternalStore: (_sub, getSnap) => getSnap(),
   };
 
-  const ctx = {
+  const scopedCtx = {
     locale: {
       register(ns, dicts) {
         localeReg = { ns, dicts };
         return () => {};
       },
+      bind: () => (key) => key,
     },
     commandUi: {
       register(cmd) {
@@ -186,7 +201,8 @@ test('client plugin registers user-actions, input dock, settings toggle, command
       },
     },
     slots: {
-      inject(name, factory) {
+      inject(slotName, factory) {
+        injectedSlots.push(slotName);
         return factory();
       },
       register(opts, Component) {
@@ -198,29 +214,91 @@ test('client plugin registers user-actions, input dock, settings toggle, command
       session: {
         async sendMessage(sessionId, payload) {
           sentMessages.push({ sessionId, payload });
+          return { ok: true };
         },
       },
     },
     effect(fn) {
-      cleanup = fn();
+      const dispose = fn();
+      if (typeof dispose === 'function') effects.push(dispose);
     },
   };
 
-  const { controller, settings } = clientMod.apply(ctx, { React: fakeReact });
+  const rootCtx = {
+    remote: {
+      async $mount(contribution) {
+        mountedContribution = contribution;
+        return async () => {
+          remoteDisposed = true;
+        };
+      },
+    },
+    inject(deps, callback) {
+      injectedDeps = deps;
+      const promise = Promise.resolve().then(() => callback(scopedCtx));
+      promise.dispose = async () => {
+        uiDisposed = true;
+        for (const dispose of effects.splice(0)) dispose();
+      };
+      return promise;
+    },
+  };
 
+  const dispose = await clientMod.apply(rootCtx, { React: fakeReact });
+
+  assert.equal(mountedContribution?.package, 'dsh-plugin-message-edit-rewind');
+  assert.deepEqual(injectedDeps, [
+    'remote.session',
+    'slots',
+    'locale',
+    'commandUi',
+    'conversation',
+    'contextMenus',
+  ]);
   assert.equal(localeReg.ns, 'messageEditRewind');
   assert.deepEqual(
     registeredCommands.map((c) => c.name),
     ['edit', 'rewind'],
   );
   assert.equal(registeredMenus.length, 1);
+  assert.deepEqual(injectedSlots, [
+    'conversation.chat.user-actions',
+    'conversation.input.dock',
+    'settings.general.item',
+  ]);
   assert.deepEqual(
     registeredSlots.map((s) => s.opts.name),
     ['conversation.chat.user-actions', 'conversation.input.dock', 'settings.general.item'],
   );
 
-  // Open edit draft from a user message, update text, and submit Fork & Rerun
-  controller.openDraft('s1', { mode: 'edit', turnIndex: 2, originalText: 'old prompt' });
+  const actionsSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user-actions');
+  const dockSlot = registeredSlots.find((s) => s.opts.name === 'conversation.input.dock');
+  const settingsSlot = registeredSlots.find((s) => s.opts.name === 'settings.general.item');
+  const { controller, settings, fallbackT } = actionsSlot.opts.inject();
+
+  // Render user actions and click Edit using snapshot fallback text
+  const actionsTree = actionsSlot.Component({
+    sessionId: 's1',
+    messageId: 'm2',
+    controller,
+    settings,
+    fallbackT,
+    useChat: (selector) =>
+      selector({
+        nodes: [
+          { kind: 'user-message', messageId: 'm1', seq: 1, text: 'first prompt' },
+          { kind: 'user-message', messageId: 'm2', seq: 4, text: 'old prompt' },
+        ],
+      }),
+  });
+  assert.equal(actionsTree.children.length, 2);
+  actionsTree.children[0].props.onClick();
+
+  const dockTree = dockSlot.Component({ sessionId: 's1', controller, settings, fallbackT });
+  assert.ok(dockTree);
+  assert.equal(controller.getDraft('s1')?.originalText, 'old prompt');
+  assert.equal(controller.getDraft('s1')?.turnIndex, 2);
+
   controller.updateDraft('s1', 'updated prompt');
   const res = await controller.submitDraft('s1');
   assert.equal(res.ok, true);
@@ -229,19 +307,49 @@ test('client plugin registers user-actions, input dock, settings toggle, command
   assert.equal(sentMessages[0].payload.content[0].text, '/edit #2 updated prompt');
   assert.equal(controller.getDraft('s1'), null);
 
-  // Settings toggle disables opening drafts and hides user actions
+  // Settings toggle renders and disables opening drafts + hides user actions
+  const settingsTree = settingsSlot.Component({ settings, fallbackT });
+  assert.ok(settingsTree);
   settings.setEnabled(false);
   assert.equal(controller.openDraft('s1', { mode: 'rewind', turnIndex: 1 }), null);
-  const actionsSlot = registeredSlots.find((s) => s.opts.name === 'conversation.chat.user-actions');
   assert.equal(
     actionsSlot.Component({ sessionId: 's1', controller, settings, text: 'hi' }),
     null,
   );
 
-  cleanup();
+  await dispose();
+  assert.equal(uiDisposed, true);
+  assert.equal(remoteDisposed, true);
 });
 
-test('browser client.js registers module via window.__ModuleLoader__.load', async () => {
+test('mountClient rolls back remote and ui handles if ctx.inject fails', async () => {
+  const clientMod = await import('./client.mjs');
+  let remoteDisposed = false;
+  let uiDisposed = false;
+
+  const ctx = {
+    remote: {
+      async $mount() {
+        return async () => {
+          remoteDisposed = true;
+        };
+      },
+    },
+    inject() {
+      const rejected = Promise.reject(new Error('inject failed'));
+      rejected.dispose = async () => {
+        uiDisposed = true;
+      };
+      return rejected;
+    },
+  };
+
+  await assert.rejects(() => clientMod.apply(ctx), /inject failed/);
+  assert.equal(uiDisposed, true);
+  assert.equal(remoteDisposed, true);
+});
+
+test('browser client.js registers module via window.__ModuleLoader__.load and honors mount/inject contract', async () => {
   const { readFileSync } = await import('node:fs');
   const { fileURLToPath } = await import('node:url');
   const { dirname, join } = await import('node:path');
@@ -261,9 +369,77 @@ test('browser client.js registers module via window.__ModuleLoader__.load', asyn
 
   assert.equal(loaded.id, 'dsh-plugin-message-edit-rewind');
   const mod = loaded.factory(() => ({
-    createElement: (type, props, ...children) => ({ type, props, children }),
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useSyncExternalStore: (_s, g) => g(),
   }));
   assert.equal(typeof mod.apply, 'function');
-  assert.deepEqual(mod.inject, ['slots', 'locale']);
+  assert.deepEqual(mod.inject, [
+    'remote',
+    'slots',
+    'locale',
+    'commandUi',
+    'conversation',
+    'contextMenus',
+  ]);
+
+  const slotNames = [];
+  let mountedPkg = null;
+  let injectedDeps = null;
+  let remoteDisposed = false;
+  let uiDisposed = false;
+
+  const scopedCtx = {
+    locale: { register: () => () => {}, bind: () => (k) => k },
+    commandUi: { register: () => () => {} },
+    contextMenus: { register: () => () => {} },
+    slots: {
+      inject: (_name, factory) => factory(),
+      register: (opts) => {
+        slotNames.push(opts.name);
+        return () => {};
+      },
+    },
+    remote: {
+      session: { sendMessage: async () => ({ ok: true }) },
+    },
+    effect: (cb) => cb(),
+  };
+
+  const dispose = await mod.apply({
+    remote: {
+      async $mount(contribution) {
+        mountedPkg = contribution.package;
+        return async () => {
+          remoteDisposed = true;
+        };
+      },
+    },
+    inject(deps, cb) {
+      injectedDeps = deps;
+      const p = Promise.resolve().then(() => cb(scopedCtx));
+      p.dispose = async () => {
+        uiDisposed = true;
+      };
+      return p;
+    },
+  });
+
+  assert.equal(mountedPkg, 'dsh-plugin-message-edit-rewind');
+  assert.deepEqual(injectedDeps, [
+    'remote.session',
+    'slots',
+    'locale',
+    'commandUi',
+    'conversation',
+    'contextMenus',
+  ]);
+  assert.deepEqual(slotNames, [
+    'conversation.chat.user-actions',
+    'conversation.input.dock',
+    'settings.general.item',
+  ]);
+
+  await dispose();
+  assert.equal(uiDisposed, true);
+  assert.equal(remoteDisposed, true);
 });
