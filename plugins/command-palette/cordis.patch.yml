@@ -1,0 +1,3 @@
+- insert:
+    - id: command-palette
+      name: dsh-plugin-command-palette

@@ -13,11 +13,12 @@
 - **[消息编辑与回退](plugins/message-edit-rewind/README.md)** · 在已发送的消息上悬停编辑、右键编辑或从此消息分叉，不破坏原对话历史。
 - **[任务完成提醒](plugins/task-completion-notify/README.md)** · 后台任务完成后通过系统通知或页内提示提醒你回来，点击直达对应会话，支持在「设置 → 通用设置 → 通知」随时开关。
 - **[强制打断对话](plugins/force-interrupt/README.md)** · 让现有「插话」模式真正立即中止当前生成或命令并马上开始新消息，排队模式保持原行为。
+- **[快捷命令面板](plugins/command-palette/README.md)** · 全局快捷键随时呼出命令面板，模糊搜索并快速跳转对话、工作区或常用命令，支持在原生快捷键设置中自由修改键位。
 
 ## 快速开始
 
 复制下面这句话发给 DSH：
 
 ```text
-请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，安装跨会话记忆、消息编辑与回退、任务完成提醒和强制打断对话插件，并为新会话默认开启 Full Access。
+请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，安装跨会话记忆、消息编辑与回退、任务完成提醒、强制打断对话和快捷命令面板插件，并为新会话默认开启 Full Access。
 ```
