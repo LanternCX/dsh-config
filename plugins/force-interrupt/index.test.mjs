@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { apply, Config, DEFAULT_SETTINGS, waitForAgentIdle } from './index.mjs';
 
@@ -743,4 +744,20 @@ test('waitForAgentIdle respects caller abort signal and defaults', async () => {
     () => waitForAgentIdle(neverIdleAgent, 5000, ac.signal),
     /caller cancelled/,
   );
+
+  // Regression guard for Node 20: timeout timer must stay ref'd so the event loop
+  // does not exit prematurely before waitForAgentIdle resolves to false.
+  const moduleUrl = new URL('./index.mjs', import.meta.url).href;
+  const output = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { waitForAgentIdle } from ${JSON.stringify(moduleUrl)};
+const idle = await waitForAgentIdle({ status: 'running', whenIdle: () => new Promise(() => {}) }, 25);
+process.stdout.write(String(idle));`,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(output, 'false');
 });

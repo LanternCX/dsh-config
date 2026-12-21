@@ -169,7 +169,6 @@ export async function waitForAgentIdle(agent, timeoutMs, signal) {
 
     const timeoutPromise = new Promise((resolve) => {
       timer = setTimeout(() => resolve(false), timeoutMs);
-      timer?.unref?.();
     });
     racers.push(timeoutPromise);
 
