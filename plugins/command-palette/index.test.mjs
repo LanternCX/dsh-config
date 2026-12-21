@@ -165,8 +165,12 @@ test('shortcut registration wires into DSH native shortcuts and toggles palette 
   const cmd = registeredShortcuts[0];
   assert.equal(cmd.id, 'commandPalette.open');
   assert.equal(cmd.label(), '命令面板');
-  assert.deepEqual(cmd.defaults['web:macos'], { code: 'KeyP', modifiers: ['primary', 'shift'] });
-  assert.deepEqual(cmd.defaults['web:windows'], { code: 'KeyP', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(cmd.defaults['desktop:macos'], { code: 'KeyP', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(cmd.defaults['desktop:windows'], { code: 'KeyP', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(cmd.defaults['desktop:linux'], { code: 'KeyP', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(cmd.defaults['web:macos'], { code: 'KeyK', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(cmd.defaults['web:windows'], { code: 'KeyK', modifiers: ['primary', 'shift'] });
+  assert.equal(cmd.defaults['web:linux'], undefined);
   assert.ok(cmd.regions.includes('page'));
   assert.ok(cmd.regions.includes('editable'));
   assert.ok(cmd.modals.includes('command-palette'));
