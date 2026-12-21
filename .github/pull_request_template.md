@@ -2,11 +2,9 @@
 
 <!-- What changed and why? -->
 
-## Validation
+## Test
 
-- [ ] `node --test plugins/memory/index.test.mjs`
-- [ ] `node plugins/memory/harness.mjs`
-- [ ] DSH Web configuration checked when applicable
+- [ ] Tests pass
 
 ## Notes
 
