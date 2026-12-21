@@ -16,15 +16,15 @@
 
 ### 1. 通用设置 → 通知
 
-![任务完成提醒设置项局部特写](../../docs/screenshots/notification-settings-closeup.png)
+![任务完成提醒策略切换演示](../../docs/gifs/notification-settings-policy.gif)
 
-*图：DSH Web「设置 → 通用设置 → 通知」界面，可随时切换「始终」「仅未聚焦时」「从不」（默认「仅未聚焦时」）。*
+*图：在「设置 → 通用设置 → 通知」中切换提醒模式，可在「始终」「仅未聚焦时」「从不」之间即时切换。*
 
 ### 2. 页内任务完成提示
 
-![任务完成页内提示局部特写](../../docs/screenshots/background-completion-toast-closeup.png)
+![任务完成页内提示与点击查看直达会话演示](../../docs/gifs/task-completion-toast.gif)
 
-*图：页面顶部任务完成提示，展示 DSH 图标、完成摘要以及可直达对应会话的「查看」按钮。*
+*图：后台任务完成后在页面顶部弹出带 DSH 图标的提示条，点击「查看」即可直达对应会话。*
 
 ## 日常使用
 

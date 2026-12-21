@@ -12,9 +12,9 @@
 
 ## 界面预览
 
-![跨会话记忆设置页局部特写](../../docs/screenshots/memory-settings-closeup.png)
+![跨会话记忆设置页开关切换演示](../../docs/gifs/memory-settings-toggle.gif)
 
-*图：DSH Web「设置 → 记忆」界面，可随时切换「启用记忆」和「自动记录项目记忆」。*
+*图：在「设置 → 记忆」中随时切换「启用记忆」和「自动记录项目记忆」，开关状态即时生效。*
 
 ## 日常使用
 
