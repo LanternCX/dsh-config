@@ -1,0 +1,3 @@
+- insert:
+    - id: keymap-presets
+      name: dsh-plugin-keymap-presets

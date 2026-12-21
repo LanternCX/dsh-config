@@ -1,0 +1,3 @@
+- insert:
+    - id: keymap-presets
+      name: ../../plugins/keymap-presets/index.mjs
