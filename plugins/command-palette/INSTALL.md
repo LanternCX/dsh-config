@@ -32,8 +32,8 @@
 
 - **命令 ID**：`commandPalette.open`
 - **默认键位**：
-  - `web:macos` / `desktop:macos`：`⌘⇧K`（`KeyK` + `primary` + `shift`）
-  - `web:windows` / `desktop:windows` / `desktop:linux`：`Ctrl+Shift+K`
+  - `web:macos` / `desktop:macos`：`⌘⇧P`（`KeyP` + `primary` + `shift`）
+  - `web:windows` / `desktop:windows` / `desktop:linux`：`Ctrl+Shift+P`
   - `web:linux`：因 DSH 浏览器键位白名单限制未设默认值，可在原生「快捷键」设置中自行绑定。
 - **内置命令**：全部基于 DSH 0.3.0-rc.4 公开客户端 API（切换普通可用会话、新建对话、切换左侧边栏、返回当前对话、切换工作区）。
 

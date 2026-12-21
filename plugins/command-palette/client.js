@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
     const SHORTCUT_COMMAND_ID = 'commandPalette.open';
     const SHORTCUT_MODAL_ID = 'command-palette';
     const LISTBOX_ID = 'dsh-command-palette-listbox';
-    const DEFAULT_SHORTCUT_BINDING = Object.freeze({ code: 'KeyK', modifiers: Object.freeze(['primary', 'shift']) });
+    const DEFAULT_SHORTCUT_BINDING = Object.freeze({ code: 'KeyP', modifiers: Object.freeze(['primary', 'shift']) });
     const DEFAULT_SHORTCUT_DEFAULTS = Object.freeze({
       'desktop:macos': DEFAULT_SHORTCUT_BINDING,
       'desktop:windows': DEFAULT_SHORTCUT_BINDING,
