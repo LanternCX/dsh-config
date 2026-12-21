@@ -1,0 +1,3 @@
+- insert:
+    - id: force-interrupt
+      name: dsh-plugin-force-interrupt

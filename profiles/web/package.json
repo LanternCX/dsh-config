@@ -4,7 +4,8 @@
   "dependencies": {
     "@deepseek-ai/dsh-client-ui-sidechat": "0.3.0-rc.4",
     "dsh-plugin-local-memory": "file:../../plugins/memory",
-    "dsh-plugin-task-completion-notify": "file:../../plugins/task-completion-notify"
+    "dsh-plugin-task-completion-notify": "file:../../plugins/task-completion-notify",
+    "dsh-plugin-force-interrupt": "file:../../plugins/force-interrupt"
   },
   "dsh": {
     "profile": {
@@ -16,7 +17,8 @@
         "@deepseek-ai/dsh-session-auto-resume",
         "@deepseek-ai/dsh-client-ui-sidechat",
         "dsh-plugin-local-memory",
-        "dsh-plugin-task-completion-notify"
+        "dsh-plugin-task-completion-notify",
+        "dsh-plugin-force-interrupt"
       ]
     }
   }
