@@ -4,6 +4,13 @@
   "description": "Codex-aligned Git worktree workflow layer on top of DSH Forge bundle",
   "private": true,
   "type": "module",
+  "dshCompat": {
+    "dsh": "0.3.0-rc.5",
+    "profiles": [
+      "web",
+      "desktop"
+    ]
+  },
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",

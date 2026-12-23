@@ -1,6 +1,6 @@
 # 安装工作树工作流插件（`dsh-plugin-worktree-flow`）
 
-已验证版本：DSH `0.3.0-rc.4`（Web / Desktop，基于官方 `@deepseek-ai/dsh-experimental-forge-bundle`）。
+> 兼容版本：DSH `0.3.0-rc.5`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)），基于官方 `@deepseek-ai/dsh-experimental-forge-bundle`。安装前请先执行 `node .dsh/preflight.mjs --profile <profile>`，版本不匹配（如 `0.3.0-rc.4`）时立即中止，避免混装官方包。
 
 ## 运行文件
 
