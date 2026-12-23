@@ -4,6 +4,13 @@
   "description": "Quick jump and command palette for DSH Web with native shortcut registration",
   "private": true,
   "type": "module",
+  "dshCompat": {
+    "dsh": "0.3.0-rc.4",
+    "profiles": [
+      "web",
+      "desktop"
+    ]
+  },
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",
