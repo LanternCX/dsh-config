@@ -61,6 +61,7 @@ window.__ModuleLoader__.load({
       vscode: Object.freeze({
         'shortcuts.open': { web: b('Slash', 'primary'), desktop: b('Slash', 'primary') },
         'commandPalette.open': { web: b('KeyK', 'primary', 'shift'), desktop: b('KeyP', 'primary', 'shift') },
+        'worktreeFlow.open': { web: b('KeyT', 'primary', 'alt'), desktop: b('KeyG', 'primary', 'shift') },
         'session.new': { web: b('KeyN', 'primary', 'alt'), desktop: b('KeyN', 'primary') },
         'session.search': { web: b('KeyF', 'primary', 'shift'), desktop: b('KeyF', 'primary', 'shift') },
         'workspace.files': { web: b('KeyP', 'primary', 'alt'), desktop: b('KeyP', 'primary') },
@@ -81,6 +82,7 @@ window.__ModuleLoader__.load({
       jetbrains: Object.freeze({
         'shortcuts.open': { web: b('Slash', 'primary'), desktop: b('Slash', 'primary') },
         'commandPalette.open': { web: b('KeyA', 'primary', 'shift'), desktop: b('KeyA', 'primary', 'shift') },
+        'worktreeFlow.open': { web: b('KeyT', 'primary', 'alt'), desktop: b('KeyT', 'primary', 'alt') },
         'session.new': { web: b('KeyN', 'primary', 'alt'), desktop: b('KeyN', 'primary') },
         'session.search': { web: b('KeyF', 'primary', 'shift'), desktop: b('KeyF', 'primary', 'shift') },
         'workspace.files': { web: b('KeyO', 'primary', 'shift'), desktop: b('KeyO', 'primary', 'shift') },
