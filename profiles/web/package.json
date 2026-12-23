@@ -2,7 +2,7 @@
   "name": "dsh-profile-web",
   "private": true,
   "dependencies": {
-    "@deepseek-ai/dsh-client-ui-sidechat": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-client-ui-sidechat": "0.3.0-rc.5",
     "dsh-plugin-local-memory": "file:../../plugins/memory",
     "dsh-plugin-task-completion-notify": "file:../../plugins/task-completion-notify",
     "dsh-plugin-force-interrupt": "file:../../plugins/force-interrupt",

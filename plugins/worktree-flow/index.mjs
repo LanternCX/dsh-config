@@ -36,11 +36,18 @@ async function loadSchemastery() {
   } catch { /* fall through */ }
   const hostEntry = process.argv?.[1];
   if (typeof hostEntry === 'string' && hostEntry.length > 0) {
+    const candidates = [hostEntry];
     try {
-      const resolved = createRequire(hostEntry).resolve('@deepseek-ai/schemastery');
-      const mod = await import(pathToFileURL(resolved).href);
-      if (isCompatibleSchemastery(mod?.default)) return mod.default;
-    } catch { /* fall through */ }
+      const real = realpathSync(hostEntry);
+      if (real !== hostEntry) candidates.unshift(real);
+    } catch { /* ignore */ }
+    for (const entry of candidates) {
+      try {
+        const resolved = createRequire(entry).resolve('@deepseek-ai/schemastery');
+        const mod = await import(pathToFileURL(resolved).href);
+        if (isCompatibleSchemastery(mod?.default)) return mod.default;
+      } catch { /* fall through */ }
+    }
   }
   return null;
 }
