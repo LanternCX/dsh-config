@@ -1,6 +1,6 @@
 # 配置 DSH Web / Desktop
 
-只修改用户明确指定的目标配置（`web` 或 `desktop`）。支持版本以 [compat.json](./compat.json) 为准（当前仅支持 DSH `0.3.0-rc.4`）。不要停止正在运行的 Web 服务、改动未请求的另一端 profile、覆盖模型和凭据，或改变已有会话权限。项目概览见 [README.md](../README.md)。
+只修改用户明确指定的目标配置（`web` 或 `desktop`）。支持版本以 [compat.json](./compat.json) 为准（当前仅支持 DSH `0.3.0-rc.5`；`0.3.0-rc.4` 等旧版本会被预检直接拒绝，避免混装官方包）。不要停止正在运行的 Web 服务、改动未请求的另一端 profile、覆盖模型和凭据，或改变已有会话权限。项目概览见 [README.md](../README.md)。
 
 ## 包含的本地插件
 
@@ -28,7 +28,7 @@
        node preflight.mjs --profile <profile> --compat compat.json
        ```
      - 若 `dsh` 不在默认 `PATH` 中，脚本在 macOS 上会自动探测 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`，也可通过 `--dsh-bin <路径>` 或 `DSH_BIN` 指定。
-   - **退出码非 `0` 时一律立即中止安装**：包括版本不匹配（例如 `0.3.0-rc.2`）、无法识别版本号或找不到 DSH CLI。此时**禁止**执行任何 `dsh plugin add`，**禁止**覆盖或修改旧版本（如 `0.3.0-rc.2`）的 profile 与锁文件，并提示用户升级 DSH 至 [compat.json](./compat.json) 声明的版本（当前 `0.3.0-rc.4`）或切换到对应版本的仓库 tag。
+   - **退出码非 `0` 时一律立即中止安装**：包括版本不匹配（例如 `0.3.0-rc.4`、`0.3.0-rc.2`）、无法识别版本号或找不到 DSH CLI。此时**禁止**执行任何 `dsh plugin add`，**禁止**覆盖或修改旧版本的 profile 与锁文件，并提示用户升级 DSH 至 [compat.json](./compat.json) 声明的版本（当前 `0.3.0-rc.5`）或切换到对应版本的仓库 tag。
 2. 预检通过后，从同一份仓库读取目标 profile 的插件清单与配置补丁（Web：[profiles/web/package.json](../profiles/web/package.json)、[profiles/web/cordis.patch.yml](../profiles/web/cordis.patch.yml)；Desktop：[profiles/desktop/package.json](../profiles/desktop/package.json)、[profiles/desktop/cordis.patch.yml](../profiles/desktop/cordis.patch.yml)），以及六个本地插件 bundle 目录。在线安装时，以 `https://raw.githubusercontent.com/LanternCX/dsh-config/main/` 为根，分别读取：
    - `.dsh/{compat.json,preflight.mjs}`
    - `profiles/<profile>/package.json`
@@ -45,7 +45,7 @@
    网络受限或已克隆仓库时可直接使用本地文件。
 3. 确认 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 目录存在，先将 `package.json`、`cordis.patch.yml`、`cordis.yml` 和已有锁文件备份到仓库外目录（如 `~/.dsh/backups/`）。
 4. 安装官方插件并同步 `dsh.profile.bundles`：
-   - 对照 `profiles/<profile>/package.json`（与 `.dsh/compat.json` 一致），用 `dsh plugin --profile <profile> add --save-exact <包名>@<版本>` 安装缺失的官方 npm 依赖（如 `@deepseek-ai/dsh-client-ui-sidechat@0.3.0-rc.4`）。缓存完整时可加 `--offline`。
+   - 对照 `profiles/<profile>/package.json`（与 `.dsh/compat.json` 一致），用 `dsh plugin --profile <profile> add --save-exact <包名>@<版本>` 安装缺失的官方 npm 依赖（如 `@deepseek-ai/dsh-client-ui-sidechat@0.3.0-rc.5`）。缓存完整时可加 `--offline`。
    - 重新读取本机 `package.json`，将缺失的官方 `dsh.profile.bundles` 按仓库顺序追加，保留其他条目（Desktop 必须保留 `@deepseek-ai/dsh-desktop-host` 及本机已有桌面扩展），不重复注册。内置组合包无需下载。
 5. 安装本地自定义插件组合包（具体细节见各自 `INSTALL.md`）：
    - **跨会话记忆**（[plugins/memory/INSTALL.md](../plugins/memory/INSTALL.md)）：在线安装时将 `plugins/memory/` 的 4 个文件保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/memory/`），已克隆仓库时可直接使用本地绝对路径；执行 `dsh plugin --profile <profile> add <本地 plugins/memory 目录路径>` 安装 `dsh-plugin-local-memory`。

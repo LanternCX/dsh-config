@@ -1,13 +1,13 @@
 {
-  "dshVersion": "0.3.0-rc.4",
+  "dshVersion": "0.3.0-rc.5",
   "supportedVersions": [
-    "0.3.0-rc.4"
+    "0.3.0-rc.5"
   ],
   "profiles": [
     "web",
     "desktop"
   ],
   "officialPackages": {
-    "@deepseek-ai/dsh-client-ui-sidechat": "0.3.0-rc.4"
+    "@deepseek-ai/dsh-client-ui-sidechat": "0.3.0-rc.5"
   }
 }

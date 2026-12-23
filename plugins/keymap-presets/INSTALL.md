@@ -1,6 +1,6 @@
 # 安装快捷键方案插件（`dsh-plugin-keymap-presets`）
 
-兼容版本：DSH `0.3.0-rc.4`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)）。本插件为客户端优先组合包，完全基于 DSH 公开的 `ctx.shortcuts`（`catalog`、`config`、`describeBinding`、`edit`）与 `settings.general.group.interaction.item` 槽位实现，不直接读写 `localStorage`。
+兼容版本：DSH `0.3.0-rc.5`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)）。本插件为客户端优先组合包，完全基于 DSH 公开的 `ctx.shortcuts`（`catalog`、`config`、`describeBinding`、`edit`）与 `settings.general.group.interaction.item` 槽位实现，不直接读写 `localStorage`。
 
 ## 包含文件
 
@@ -37,7 +37,7 @@
 
 - **支持的三套预设**：`dsh`（DSH 经典键位，重置映射项为官方默认）、`vscode`（VS Code / Codex）、`jetbrains`（JetBrains）。
 - **Web 端自动适配边界**：
-  - DSH 0.3.0-rc.4 的 `isWebBindingAllowed()` 在 Web 端禁止大多数单修饰键 `Mod+<字母>`（如 `⌘P`/`⌘B`/`⌘N`/`⌘O`/`⌘W`），同时 Chrome 会拦截 `Mod+Shift+P`（打印）、`Mod+Shift+N/T/W/R`、`Mod+Alt+I/J/C/L/F`。
+  - DSH 0.3.0-rc.5 的 `isWebBindingAllowed()` 在 Web 端禁止大多数单修饰键 `Mod+<字母>`（如 `⌘P`/`⌘B`/`⌘N`/`⌘O`/`⌘W`），同时 Chrome 会拦截 `Mod+Shift+P`（打印）、`Mod+Shift+N/T/W/R`、`Mod+Alt+I/J/C/L/F`。
   - 因此 Web 端映射统一将单修饰键升维到 `Mod+Alt+<键>` 或 `Mod+Shift+<安全键>`（例如 `commandPalette.open` 在 Desktop 为 `Mod+Shift+P`，在 Web 为 `Mod+Shift+K`；JetBrains 下 `sidebar.left.toggle` 在 Desktop 为 `Mod+1`，在 Web 为 `Mod+Shift+1`）。
   - 在 `web:linux` 等白名单受限平台，切换前会经 `describeBinding()` 预检，自动跳过不支持或与第三方未映射插件冲突的条目并提示跳过数量。
 - **事务与回滚**：切换预设时先通过 `ctx.shortcuts.edit({ type: 'set', id, binding: null }, revision)` 清理将变更的映射项以避免键位互换触发 `displaced` 冲突，再按最新 `revision` 顺序写入目标键位；任意步骤失败时自动回滚至切换前状态。

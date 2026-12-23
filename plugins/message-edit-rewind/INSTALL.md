@@ -4,7 +4,7 @@
 
 ## 安装与启用方式
 
-> 兼容版本：DSH `0.3.0-rc.4`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)）。安装前必须先执行 `node .dsh/preflight.mjs --profile <profile>`（`<profile>` 为 `web` 或 `desktop`），版本不匹配或无法识别时立即中止，禁止执行 `dsh plugin add` 或修改目标 profile。通过后确认 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 存在并备份 `package.json`、`cordis.patch.yml` 及锁文件；不要停止当前 DSH 服务、改动未请求的另一端 profile、覆盖模型凭据或改变已有会话权限。
+> 兼容版本：DSH `0.3.0-rc.5`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)）。安装前必须先执行 `node .dsh/preflight.mjs --profile <profile>`（`<profile>` 为 `web` 或 `desktop`），版本不匹配或无法识别时立即中止，禁止执行 `dsh plugin add` 或修改目标 profile。通过后确认 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 存在并备份 `package.json`、`cordis.patch.yml` 及锁文件；不要停止当前 DSH 服务、改动未请求的另一端 profile、覆盖模型凭据或改变已有会话权限。
 
 ### 方式一：作为 DSH 组合包安装（推荐，含 Web 界面与 Host 命令）
 
