@@ -1,6 +1,6 @@
 # dsh-config
 
-我的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web 版自用配置。
+我的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web 与 Desktop 版自用配置。
 
 ## 功能
 
@@ -18,8 +18,18 @@
 
 ## 快速开始
 
+### 配置 Web 版
+
 复制下面这句话发给 DSH：
 
 ```text
 请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，安装跨会话记忆、消息编辑与回退、任务完成提醒、强制打断对话、快捷命令面板和快捷键方案插件，并为新会话默认开启 Full Access。
+```
+
+### 配置 Desktop 版
+
+复制下面这句话发给 DSH：
+
+```text
+请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Desktop，保留桌面端官方和已有配置，安装跨会话记忆、消息编辑与回退、任务完成提醒、强制打断对话、快捷命令面板和快捷键方案插件，并为新会话默认开启 Full Access。
 ```
