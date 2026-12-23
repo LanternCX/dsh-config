@@ -1,6 +1,6 @@
 # 安装快捷键方案插件（`dsh-plugin-keymap-presets`）
 
-仅面向 DSH Web 0.3.0-rc.4（已验证版本）。本插件为客户端优先组合包，完全基于 DSH 公开的 `ctx.shortcuts`（`catalog`、`config`、`describeBinding`、`edit`）与 `settings.general.group.interaction.item` 槽位实现，不直接读写 `localStorage`。
+兼容版本：DSH `0.3.0-rc.4`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)）。本插件为客户端优先组合包，完全基于 DSH 公开的 `ctx.shortcuts`（`catalog`、`config`、`describeBinding`、`edit`）与 `settings.general.group.interaction.item` 槽位实现，不直接读写 `localStorage`。
 
 ## 包含文件
 
@@ -12,21 +12,26 @@
 
 ## 安装步骤
 
-1. 备份 `${DSH_HOME:-$HOME/.dsh}/profiles/web` 下的 `package.json`、`cordis.patch.yml` 及锁文件。
-2. 获取插件文件：
+1. 执行版本预检（`<profile>` 为 `web` 或 `desktop`）：
+   ```bash
+   node .dsh/preflight.mjs --profile <profile>
+   ```
+   若预检失败（版本不匹配或无法识别），立即中止安装，不要执行 `dsh plugin add` 或修改目标 profile。
+2. 备份 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 下的 `package.json`、`cordis.patch.yml` 及锁文件。
+3. 获取插件文件：
    - 已克隆仓库时，可直接使用本地目录 `<repo>/plugins/keymap-presets`。
    - 在线安装时，以 `https://raw.githubusercontent.com/LanternCX/dsh-config/main/` 为根，将 `plugins/keymap-presets/{package.json,cordis.patch.yml,index.mjs,client.js}` 保存到 `${DSH_HOME:-$HOME/.dsh}/plugins/keymap-presets/`。
-3. 执行安装：
+4. 执行安装：
    ```bash
-   dsh plugin --profile web add <本地 plugins/keymap-presets 目录路径>
+   dsh plugin --profile <profile> add <本地 plugins/keymap-presets 目录路径>
    ```
    `dsh plugin add` 会自动写入依赖并加入 `dsh.profile.bundles`。不要在本机 `cordis.patch.yml` 中再手动 `insert` `id: keymap-presets`，以免重复挂载。
-4. 验证配置：
+5. 验证配置：
    ```bash
    dsh --profile web --dump-config
    ```
-   确认输出中包含 `id: keymap-presets`（`name: dsh-plugin-keymap-presets`）且未重复。
-5. 如服务未热加载，重启 DSH Web 并刷新浏览器页面。
+   确认输出中包含 `id: keymap-presets`（`name: dsh-plugin-keymap-presets`）且未重复（Desktop 版验证方式见 [`.dsh/INSTALL.md`](../../.dsh/INSTALL.md)）。
+6. 如服务未热加载，重启 DSH Web 并刷新浏览器页面（Desktop 版重启桌面应用）。
 
 ## 预设映射与 Web 适配说明
 

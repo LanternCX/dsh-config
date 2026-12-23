@@ -4,6 +4,13 @@
   "description": "Local Markdown cross-session memory plugin for DeepSeek Harness Web with settings UI",
   "private": true,
   "type": "module",
+  "dshCompat": {
+    "dsh": "0.3.0-rc.4",
+    "profiles": [
+      "web",
+      "desktop"
+    ]
+  },
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",

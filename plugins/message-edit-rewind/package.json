@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "description": "Host and Web Client plugin for editing and rewinding user messages into a forked session",
   "type": "module",
+  "dshCompat": {
+    "dsh": "0.3.0-rc.4",
+    "profiles": [
+      "web",
+      "desktop"
+    ]
+  },
   "main": "./index.mjs",
   "exports": {
     ".": "./index.mjs",
