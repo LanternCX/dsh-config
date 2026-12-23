@@ -1,6 +1,7 @@
 // Host entry for task-completion-notify.
 // Publishes the volatile policy Config, hides the raw auto-generated settings page,
 // and exposes a single owner-only, loopback-only POST endpoint for local macOS/Windows native alerts.
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { sendMacosNotification } from './native/macos.mjs';
@@ -58,11 +59,18 @@ async function loadSchemastery() {
   } catch { /* fall through */ }
   const hostEntry = process.argv?.[1];
   if (typeof hostEntry === 'string' && hostEntry.length > 0) {
+    const candidates = [hostEntry];
     try {
-      const resolved = createRequire(hostEntry).resolve('@deepseek-ai/schemastery');
-      const mod = await import(pathToFileURL(resolved).href);
-      if (isCompatibleSchemastery(mod?.default)) return mod.default;
-    } catch { /* fall through */ }
+      const real = realpathSync(hostEntry);
+      if (real !== hostEntry) candidates.unshift(real);
+    } catch { /* ignore */ }
+    for (const entry of candidates) {
+      try {
+        const resolved = createRequire(entry).resolve('@deepseek-ai/schemastery');
+        const mod = await import(pathToFileURL(resolved).href);
+        if (isCompatibleSchemastery(mod?.default)) return mod.default;
+      } catch { /* fall through */ }
+    }
   }
   return null;
 }

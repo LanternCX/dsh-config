@@ -49,34 +49,35 @@ function createIsolatedDshHome(baseDir, profile) {
 }
 
 test('parseDshVersion handles valid formats and rejects empty/unparseable/ambiguous output', () => {
-  assert.equal(parseDshVersion('0.3.0-rc.4'), '0.3.0-rc.4');
-  assert.equal(parseDshVersion('  0.3.0-rc.4\n'), '0.3.0-rc.4');
-  assert.equal(parseDshVersion('v0.3.0-rc.4'), '0.3.0-rc.4');
-  assert.equal(parseDshVersion('dsh 0.3.0-rc.4'), '0.3.0-rc.4');
-  assert.equal(parseDshVersion('dsh/0.3.0-rc.4'), '0.3.0-rc.4');
+  assert.equal(parseDshVersion('0.3.0-rc.5'), '0.3.0-rc.5');
+  assert.equal(parseDshVersion('  0.3.0-rc.5\n'), '0.3.0-rc.5');
+  assert.equal(parseDshVersion('v0.3.0-rc.5'), '0.3.0-rc.5');
+  assert.equal(parseDshVersion('dsh 0.3.0-rc.5'), '0.3.0-rc.5');
+  assert.equal(parseDshVersion('dsh/0.3.0-rc.5'), '0.3.0-rc.5');
   assert.equal(parseDshVersion('DeepSeek Harness v0.3.0-rc.2 (darwin-arm64)'), '0.3.0-rc.2');
-  assert.equal(parseDshVersion('0.3.0-rc.40'), '0.3.0-rc.40');
-  assert.equal(parseDshVersion('0.3.0-rc.4+build.12'), '0.3.0-rc.4+build.12');
+  assert.equal(parseDshVersion('0.3.0-rc.50'), '0.3.0-rc.50');
+  assert.equal(parseDshVersion('0.3.0-rc.5+build.12'), '0.3.0-rc.5+build.12');
 
   assert.equal(parseDshVersion(''), null);
   assert.equal(parseDshVersion('   \n'), null);
   assert.equal(parseDshVersion(null), null);
   assert.equal(parseDshVersion('unknown version'), null);
   assert.equal(parseDshVersion('0.3'), null);
-  assert.equal(parseDshVersion('0.3.0-rc.2 -> 0.3.0-rc.4'), null);
+  assert.equal(parseDshVersion('0.3.0-rc.4 -> 0.3.0-rc.5'), null);
 });
 
-test('isSupportedVersion strictly accepts 0.3.0-rc.4 and rejects rc.2 and variants', () => {
+test('isSupportedVersion strictly accepts 0.3.0-rc.5 and rejects rc.4/rc.2 and variants', () => {
   const compat = loadCompatConfig(COMPAT_PATH);
-  assert.deepEqual(compat.supportedVersions, ['0.3.0-rc.4']);
+  assert.deepEqual(compat.supportedVersions, ['0.3.0-rc.5']);
 
-  assert.equal(isSupportedVersion('0.3.0-rc.4', compat.supportedVersions), true);
-  assert.equal(isSupportedVersion('0.3.0-rc.2', compat.supportedVersions), false);
+  assert.equal(isSupportedVersion('0.3.0-rc.5', compat.supportedVersions), true);
+  assert.equal(isSupportedVersion('0.3.0-rc.4', compat.supportedVersions), false);
   assert.equal(isSupportedVersion('0.3.0-rc.3', compat.supportedVersions), false);
-  assert.equal(isSupportedVersion('0.3.0-rc.5', compat.supportedVersions), false);
+  assert.equal(isSupportedVersion('0.3.0-rc.2', compat.supportedVersions), false);
+  assert.equal(isSupportedVersion('0.3.0-rc.6', compat.supportedVersions), false);
   assert.equal(isSupportedVersion('0.3.0', compat.supportedVersions), false);
-  assert.equal(isSupportedVersion('0.3.0-rc.40', compat.supportedVersions), false);
-  assert.equal(isSupportedVersion('0.3.0-rc.4+build.1', compat.supportedVersions), false);
+  assert.equal(isSupportedVersion('0.3.0-rc.50', compat.supportedVersions), false);
+  assert.equal(isSupportedVersion('0.3.0-rc.5+build.1', compat.supportedVersions), false);
   assert.equal(isSupportedVersion('', compat.supportedVersions), false);
   assert.equal(isSupportedVersion(null, compat.supportedVersions), false);
 });
@@ -98,31 +99,31 @@ test('validateRepoMetadata catches mismatched official package or plugin version
       path.join(tmpDir, 'profiles', 'web', 'package.json'),
       JSON.stringify({
         name: 'dsh-profile-web',
-        dshCompat: { dsh: '0.3.0-rc.4' },
-        dependencies: { '@deepseek-ai/dsh-client-ui-sidechat': '0.3.0-rc.2' },
+        dshCompat: { dsh: '0.3.0-rc.5' },
+        dependencies: { '@deepseek-ai/dsh-client-ui-sidechat': '0.3.0-rc.4' },
       }),
     );
     fs.writeFileSync(
       path.join(tmpDir, 'profiles', 'desktop', 'package.json'),
       JSON.stringify({
         name: 'dsh-profile-desktop',
-        dshCompat: { dsh: '0.3.0-rc.4' },
-        dependencies: { '@deepseek-ai/dsh-client-ui-sidechat': '0.3.0-rc.4' },
+        dshCompat: { dsh: '0.3.0-rc.5' },
+        dependencies: { '@deepseek-ai/dsh-client-ui-sidechat': '0.3.0-rc.5' },
       }),
     );
     fs.writeFileSync(
       path.join(tmpDir, 'plugins', 'demo', 'package.json'),
       JSON.stringify({
         name: 'dsh-plugin-demo',
-        dshCompat: { dsh: '0.3.0-rc.2', profiles: ['web'] },
+        dshCompat: { dsh: '0.3.0-rc.4', profiles: ['web'] },
       }),
     );
 
     const compat = loadCompatConfig(COMPAT_PATH);
     const res = validateRepoMetadata({ repoRoot: tmpDir, compat });
     assert.equal(res.ok, false);
-    assert.ok(res.errors.some((e) => e.includes('profiles/web/package.json') && e.includes('0.3.0-rc.2')));
-    assert.ok(res.errors.some((e) => e.includes('plugins/demo/package.json') && e.includes('0.3.0-rc.2')));
+    assert.ok(res.errors.some((e) => e.includes('profiles/web/package.json') && e.includes('0.3.0-rc.4')));
+    assert.ok(res.errors.some((e) => e.includes('plugins/demo/package.json') && e.includes('0.3.0-rc.4')));
     assert.ok(res.errors.some((e) => e.includes('missing "desktop"')));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -130,11 +131,11 @@ test('validateRepoMetadata catches mismatched official package or plugin version
 });
 
 for (const profile of ['web', 'desktop']) {
-  test(`preflight CLI rejects DSH 0.3.0-rc.2 for ${profile}, invokes only --version, and leaves DSH_HOME untouched`, () => {
+  test(`preflight CLI rejects DSH 0.3.0-rc.4 for ${profile}, invokes only --version, and leaves DSH_HOME untouched`, () => {
     const tmpDir = makeTempDir();
     try {
       const logFile = path.join(tmpDir, 'cli-invocations.log');
-      const fakeCli = createFakeCli(tmpDir, { stdout: '0.3.0-rc.2', logFile });
+      const fakeCli = createFakeCli(tmpDir, { stdout: '0.3.0-rc.4', logFile });
       const { dshHome, profileDir, pkgContent, lockContent } = createIsolatedDshHome(tmpDir, profile);
 
       const proc = spawnSync(
@@ -148,8 +149,8 @@ for (const profile of ['web', 'desktop']) {
 
       assert.equal(proc.status, 1);
       assert.match(proc.stderr, /FAILED \(VERSION_MISMATCH\)/);
-      assert.match(proc.stderr, /0\.3\.0-rc\.2/);
       assert.match(proc.stderr, /0\.3\.0-rc\.4/);
+      assert.match(proc.stderr, /0\.3\.0-rc\.5/);
       assert.match(proc.stderr, /禁止继续执行 dsh plugin add/);
 
       // Ensure fake CLI was only invoked with --version, never plugin/add
@@ -164,11 +165,11 @@ for (const profile of ['web', 'desktop']) {
     }
   });
 
-  test(`preflight CLI accepts DSH 0.3.0-rc.4 for ${profile} without mutating DSH_HOME`, () => {
+  test(`preflight CLI accepts DSH 0.3.0-rc.5 for ${profile} without mutating DSH_HOME`, () => {
     const tmpDir = makeTempDir();
     try {
       const logFile = path.join(tmpDir, 'cli-invocations.log');
-      const fakeCli = createFakeCli(tmpDir, { stdout: '0.3.0-rc.4', logFile });
+      const fakeCli = createFakeCli(tmpDir, { stdout: '0.3.0-rc.5', logFile });
       const { dshHome, profileDir, pkgContent, lockContent } = createIsolatedDshHome(tmpDir, profile);
 
       const proc = spawnSync(
@@ -185,7 +186,7 @@ for (const profile of ['web', 'desktop']) {
       assert.equal(parsed.ok, true);
       assert.equal(parsed.code, 'OK');
       assert.equal(parsed.profile, profile);
-      assert.equal(parsed.detectedVersion, '0.3.0-rc.4');
+      assert.equal(parsed.detectedVersion, '0.3.0-rc.5');
       assert.equal(parsed.repoMetadataChecked, true);
 
       const invocations = fs.readFileSync(logFile, 'utf8').trim().split('\n');
@@ -253,10 +254,10 @@ test('standalone online mode works when only preflight.mjs and compat.json are d
     fs.copyFileSync(PREFLIGHT_SCRIPT, standalonePreflight);
     fs.copyFileSync(COMPAT_PATH, standaloneCompat);
 
-    const fakeRc4 = createFakeCli(tmpDir, { stdout: '0.3.0-rc.4' });
+    const fakeRc5 = createFakeCli(tmpDir, { stdout: '0.3.0-rc.5' });
     const okOut = execFileSync(
       process.execPath,
-      [standalonePreflight, '--profile', 'web', '--compat', standaloneCompat, '--dsh-bin', fakeRc4, '--json'],
+      [standalonePreflight, '--profile', 'web', '--compat', standaloneCompat, '--dsh-bin', fakeRc5, '--json'],
       { encoding: 'utf8' },
     );
     const parsed = JSON.parse(okOut);

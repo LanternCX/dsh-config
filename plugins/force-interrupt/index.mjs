@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
@@ -27,11 +28,18 @@ async function loadSchemastery() {
 
   const hostEntry = process.argv?.[1];
   if (typeof hostEntry === 'string' && hostEntry.length > 0) {
+    const candidates = [hostEntry];
     try {
-      const resolved = createRequire(hostEntry).resolve('@deepseek-ai/schemastery');
-      const mod = await import(pathToFileURL(resolved).href);
-      if (isCompatibleSchemastery(mod?.default)) return mod.default;
+      const real = realpathSync(hostEntry);
+      if (real !== hostEntry) candidates.unshift(real);
     } catch {}
+    for (const entry of candidates) {
+      try {
+        const resolved = createRequire(entry).resolve('@deepseek-ai/schemastery');
+        const mod = await import(pathToFileURL(resolved).href);
+        if (isCompatibleSchemastery(mod?.default)) return mod.default;
+      } catch {}
+    }
   }
   return null;
 }
