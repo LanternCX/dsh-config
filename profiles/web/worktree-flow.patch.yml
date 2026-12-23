@@ -1,0 +1,3 @@
+- insert:
+    - id: worktree-flow
+      name: ../../plugins/worktree-flow/index.mjs
