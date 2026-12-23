@@ -67,6 +67,8 @@ window.__ModuleLoader__.load({
       'command.toggleSidebarDesc': 'Show or hide the navigation sidebar',
       'command.returnConversation': 'Return to conversation',
       'command.returnConversationDesc': 'Close the active panel and return to the current conversation',
+      'command.worktreeMenu': 'Worktree menu',
+      'command.worktreeMenuDesc': 'Switch, create, merge, or clean up Git worktrees',
       'workspace.openDesc': 'Open workspace',
       'state.loading': 'Loading conversations...',
       'state.emptySessions': 'No conversations yet',
@@ -102,6 +104,8 @@ window.__ModuleLoader__.load({
       'command.toggleSidebarDesc': '显示或收起左侧导航栏',
       'command.returnConversation': '返回当前对话',
       'command.returnConversationDesc': '关闭当前主面板并回到对话视图',
+      'command.worktreeMenu': '工作树菜单',
+      'command.worktreeMenuDesc': '切换、新建、合回或清理 Git 工作树',
       'workspace.openDesc': '切换工作区',
       'state.loading': '正在加载对话…',
       'state.emptySessions': '暂无可跳转的对话',
@@ -327,6 +331,21 @@ window.__ModuleLoader__.load({
         disabled: capabilities.toggleSidebar === false,
       });
 
+      const worktreeShortcut = catalogById.get('worktreeFlow.open');
+      if (worktreeShortcut) {
+        items.push({
+          id: 'command:worktree-menu',
+          kind: 'command',
+          section: 'commands',
+          action: 'worktree-menu',
+          title: t('command.worktreeMenu'),
+          subtitle: t('command.worktreeMenuDesc'),
+          keywords: ['worktree', 'git', 'branch', 'merge', 'cleanup', '工作树', '分支', '合并', '清理'],
+          shortcutKeys: worktreeShortcut.keys ?? [],
+          disabled: false,
+        });
+      }
+
       if (panelInfo?.activePanelId != null) {
         items.push({
           id: 'command:return-conversation',
@@ -527,6 +546,11 @@ window.__ModuleLoader__.load({
               if (typeof ctx.layout?.selectPanel !== 'function') throw new Error('selectPanel unavailable');
               ctx.layout.selectPanel(null);
               close({ restoreFocus: false });
+              return true;
+            }
+            if (item.action === 'worktree-menu') {
+              close({ restoreFocus: false });
+              globalThis.window?.dispatchEvent?.(new CustomEvent('dsh-worktree-flow:open'));
               return true;
             }
             return false;
