@@ -1,6 +1,6 @@
 # dsh-config
 
-我的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web 与 Desktop 版自用配置。当前仅支持 **DSH `0.3.0-rc.4`**（版本清单见 [.dsh/compat.json](.dsh/compat.json)）；安装前会自动校验本机 DSH 版本，不匹配（如 `0.3.0-rc.2`）时立即中止，不修改任何 profile 或依赖。
+我的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) Web 与 Desktop 版自用配置。
 
 ## 功能
 
