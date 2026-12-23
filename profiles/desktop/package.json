@@ -1,0 +1,32 @@
+{
+  "name": "dsh-profile-desktop",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh-client-ui-sidechat": "0.3.0-rc.4",
+    "dsh-plugin-local-memory": "file:../../plugins/memory",
+    "dsh-plugin-message-edit-rewind": "file:../../plugins/message-edit-rewind",
+    "dsh-plugin-task-completion-notify": "file:../../plugins/task-completion-notify",
+    "dsh-plugin-force-interrupt": "file:../../plugins/force-interrupt",
+    "dsh-plugin-command-palette": "file:../../plugins/command-palette",
+    "dsh-plugin-keymap-presets": "file:../../plugins/keymap-presets"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-desktop-host",
+        "@deepseek-ai/dsh-experimental-voice-input-bundle",
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@deepseek-ai/dsh-session-auto-resume",
+        "@deepseek-ai/dsh-client-ui-sidechat",
+        "dsh-plugin-local-memory",
+        "dsh-plugin-message-edit-rewind",
+        "dsh-plugin-task-completion-notify",
+        "dsh-plugin-force-interrupt",
+        "dsh-plugin-command-palette",
+        "dsh-plugin-keymap-presets"
+      ]
+    }
+  }
+}
