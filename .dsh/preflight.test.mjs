@@ -10,7 +10,9 @@ import {
   isSupportedVersion,
   loadCompatConfig,
   parseDshVersion,
+  resolveReleaseTag,
   runPreflight,
+  runTagResolution,
   validateRepoMetadata,
 } from './preflight.mjs';
 
@@ -151,6 +153,7 @@ for (const profile of ['web', 'desktop']) {
       assert.match(proc.stderr, /FAILED \(VERSION_MISMATCH\)/);
       assert.match(proc.stderr, /0\.3\.0-rc\.4/);
       assert.match(proc.stderr, /0\.3\.0-rc\.5/);
+      assert.match(proc.stderr, /dsh-0\.3\.0-rc\.4/);
       assert.match(proc.stderr, /禁止继续执行 dsh plugin add/);
 
       // Ensure fake CLI was only invoked with --version, never plugin/add
@@ -263,6 +266,99 @@ test('standalone online mode works when only preflight.mjs and compat.json are d
     const parsed = JSON.parse(okOut);
     assert.equal(parsed.ok, true);
     assert.equal(parsed.repoMetadataChecked, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveReleaseTag maps rc.4 and rc.5 to exact immutable tags and rejects unknown/missing versions', () => {
+  const compat = loadCompatConfig(COMPAT_PATH);
+  assert.equal(compat.releaseTag, 'dsh-0.3.0-rc.5');
+
+  const rc4 = resolveReleaseTag('0.3.0-rc.4', compat);
+  assert.equal(rc4.ok, true);
+  assert.equal(rc4.tag, 'dsh-0.3.0-rc.4');
+  assert.equal(rc4.installUrl, 'https://raw.githubusercontent.com/LanternCX/dsh-config/dsh-0.3.0-rc.4/.dsh/INSTALL.md');
+
+  const rc5 = resolveReleaseTag('0.3.0-rc.5', compat);
+  assert.equal(rc5.ok, true);
+  assert.equal(rc5.tag, 'dsh-0.3.0-rc.5');
+  assert.equal(rc5.installUrl, 'https://raw.githubusercontent.com/LanternCX/dsh-config/dsh-0.3.0-rc.5/.dsh/INSTALL.md');
+
+  for (const bad of ['0.3.0-rc.2', '0.3.0-rc.6', '0.3.0', '', null]) {
+    const res = resolveReleaseTag(bad, compat);
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'NO_MATCHING_TAG');
+    assert.equal(res.tag, null);
+  }
+});
+
+test('CLI --resolve-tag maps rc.4/rc.5 to exact tags and rejects unknown versions read-only', () => {
+  const tmpDir = makeTempDir();
+  try {
+    for (const [ver, expectedTag] of [
+      ['0.3.0-rc.4', 'dsh-0.3.0-rc.4'],
+      ['0.3.0-rc.5', 'dsh-0.3.0-rc.5'],
+    ]) {
+      const logFile = path.join(tmpDir, `log-${ver}.txt`);
+      const fakeCli = createFakeCli(tmpDir, { stdout: ver, logFile });
+      const proc = spawnSync(
+        process.execPath,
+        [PREFLIGHT_SCRIPT, '--resolve-tag', '--dsh-bin', fakeCli, '--json'],
+        { encoding: 'utf8' },
+      );
+      assert.equal(proc.status, 0, proc.stderr);
+      const parsed = JSON.parse(proc.stdout);
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.detectedVersion, ver);
+      assert.equal(parsed.releaseTag, expectedTag);
+      assert.deepEqual(fs.readFileSync(logFile, 'utf8').trim().split('\n'), ['--version']);
+    }
+
+    const unknownLog = path.join(tmpDir, 'log-unknown.txt');
+    const fakeRc2 = createFakeCli(tmpDir, { stdout: '0.3.0-rc.2', logFile: unknownLog });
+    const { dshHome, profileDir, pkgContent, lockContent } = createIsolatedDshHome(tmpDir, 'web');
+    const proc = spawnSync(
+      process.execPath,
+      [PREFLIGHT_SCRIPT, '--resolve-tag', '--dsh-bin', fakeRc2, '--json'],
+      { encoding: 'utf8', env: { ...process.env, DSH_HOME: dshHome } },
+    );
+    assert.equal(proc.status, 1);
+    const parsed = JSON.parse(proc.stderr);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.code, 'NO_MATCHING_TAG');
+    assert.equal(parsed.releaseTag, null);
+    assert.deepEqual(fs.readFileSync(unknownLog, 'utf8').trim().split('\n'), ['--version']);
+    assert.equal(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8'), pkgContent);
+    assert.equal(fs.readFileSync(path.join(profileDir, 'pnpm-lock.yaml'), 'utf8'), lockContent);
+
+    // Direct API check for missing CLI
+    const noCli = runTagResolution({
+      compatPath: COMPAT_PATH,
+      env: { PATH: '', DSH_APP_PATH: path.join(tmpDir, 'missing') },
+      platform: 'linux',
+    });
+    assert.equal(noCli.ok, false);
+    assert.equal(noCli.code, 'CLI_NOT_FOUND');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runPreflight recommends dsh-0.3.0-rc.4 when rc.4 runs against rc.5 tag, and recommends null for unknown version', () => {
+  const tmpDir = makeTempDir();
+  try {
+    const fakeRc4 = createFakeCli(tmpDir, { stdout: '0.3.0-rc.4' });
+    const rc4Res = runPreflight({ profile: 'web', compatPath: COMPAT_PATH, dshBin: fakeRc4 });
+    assert.equal(rc4Res.ok, false);
+    assert.equal(rc4Res.code, 'VERSION_MISMATCH');
+    assert.equal(rc4Res.recommendedTag, 'dsh-0.3.0-rc.4');
+
+    const fakeRc2 = createFakeCli(tmpDir, { stdout: '0.3.0-rc.2' });
+    const rc2Res = runPreflight({ profile: 'web', compatPath: COMPAT_PATH, dshBin: fakeRc2 });
+    assert.equal(rc2Res.ok, false);
+    assert.equal(rc2Res.code, 'VERSION_MISMATCH');
+    assert.equal(rc2Res.recommendedTag, null);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

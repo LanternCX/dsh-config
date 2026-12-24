@@ -10,6 +10,8 @@ const __dirname = path.dirname(__filename);
 
 const DEFAULT_MACOS_APP_PATH = '/Applications/DeepSeek Harness.app';
 const MACOS_CLI_REL_PATH = 'Contents/Resources/runtime/cli/bin/dsh';
+const REPO_RAW_BASE = 'https://raw.githubusercontent.com/LanternCX/dsh-config';
+const TAG_PREFIX = 'dsh-';
 const SEMVER_TOKEN_RE =
   /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?=$|[\s,;)(\]])/g;
 
@@ -61,7 +63,74 @@ export function loadCompatConfig(compatPath = path.join(__dirname, 'compat.json'
   if (!data.officialPackages || typeof data.officialPackages !== 'object') {
     throw new Error(`Invalid officialPackages in ${compatPath}`);
   }
-  return data;
+
+  const expectedTag = `${TAG_PREFIX}${data.dshVersion}`;
+  if (data.releaseTag !== undefined && data.releaseTag !== expectedTag) {
+    throw new Error(`Invalid releaseTag (${data.releaseTag}) in ${compatPath}, expected ${expectedTag}`);
+  }
+
+  const releaseTags = data.releaseTags ?? { [data.dshVersion]: expectedTag };
+  if (!releaseTags || typeof releaseTags !== 'object' || Array.isArray(releaseTags)) {
+    throw new Error(`Invalid releaseTags in ${compatPath}`);
+  }
+  for (const [ver, tag] of Object.entries(releaseTags)) {
+    if (!parseDshVersion(ver) || tag !== `${TAG_PREFIX}${ver}`) {
+      throw new Error(`Invalid releaseTags entry ${JSON.stringify(ver)}: ${JSON.stringify(tag)} in ${compatPath}`);
+    }
+  }
+  if (releaseTags[data.dshVersion] !== expectedTag) {
+    throw new Error(`releaseTags[${data.dshVersion}] must equal ${expectedTag} in ${compatPath}`);
+  }
+
+  return {
+    ...data,
+    releaseTag: expectedTag,
+    releaseTags,
+  };
+}
+
+/**
+ * Resolve an exact immutable Git release tag for a detected DSH version.
+ * Never falls back to another version or main.
+ */
+export function resolveReleaseTag(detectedVersion, compat) {
+  const releaseTags = compat?.releaseTags && typeof compat.releaseTags === 'object' ? compat.releaseTags : {};
+  const knownTags = Object.values(releaseTags);
+  if (typeof detectedVersion !== 'string' || !detectedVersion) {
+    return {
+      ok: false,
+      code: 'NO_MATCHING_TAG',
+      version: null,
+      tag: null,
+      rawBaseUrl: null,
+      installUrl: null,
+      knownTags,
+    };
+  }
+  const tag = Object.prototype.hasOwnProperty.call(releaseTags, detectedVersion)
+    ? releaseTags[detectedVersion]
+    : null;
+  if (!tag || tag !== `${TAG_PREFIX}${detectedVersion}`) {
+    return {
+      ok: false,
+      code: 'NO_MATCHING_TAG',
+      version: detectedVersion,
+      tag: null,
+      rawBaseUrl: null,
+      installUrl: null,
+      knownTags,
+    };
+  }
+  const rawBaseUrl = `${REPO_RAW_BASE}/${tag}/`;
+  return {
+    ok: true,
+    code: 'OK',
+    version: detectedVersion,
+    tag,
+    rawBaseUrl,
+    installUrl: `${rawBaseUrl}.dsh/INSTALL.md`,
+    knownTags,
+  };
 }
 
 function findExecutableOnPath(cmdName, envPath, platform, existsSyncFn) {
@@ -227,13 +296,125 @@ export function validateRepoMetadata({ repoRoot, compat }) {
   };
 }
 
-function buildGuidance(compat) {
+function buildGuidance(compat, recommendedTag = null) {
   const supported = compat.supportedVersions.join(', ');
-  return [
-    `请升级本机 DeepSeek Harness（CLI / Desktop）至支持版本（${supported}）后重试；`,
-    `或切换到与当前 DSH 版本匹配的 dsh-config 仓库 tag / commit。`,
-    `安装已中止：禁止继续执行 dsh plugin add，禁止修改任何 profile 或锁文件。`,
-  ];
+  const lines = [];
+  if (recommendedTag) {
+    lines.push(
+      `检测到匹配的不可变 tag ${recommendedTag}：请改从 ${REPO_RAW_BASE}/${recommendedTag}/.dsh/INSTALL.md（或本地 git checkout ${recommendedTag}）安装，不要使用当前分支/main；`,
+    );
+    lines.push(`或将本机 DeepSeek Harness（CLI / Desktop）升级至 ${supported} 后重试。`);
+  } else {
+    lines.push(`未找到与当前 DSH 版本匹配的发布 tag：请升级本机 DeepSeek Harness（CLI / Desktop）至支持版本（${supported}）后重试。`);
+  }
+  lines.push(`安装已中止：禁止继续执行 dsh plugin add，禁止修改任何 profile 或锁文件。`);
+  return lines;
+}
+
+/**
+ * Resolve which immutable Git tag (`dsh-<version>`) matches the local DSH CLI.
+ * Strictly read-only: never executes install commands or modifies files.
+ */
+export function runTagResolution({
+  compatPath = path.join(__dirname, 'compat.json'),
+  dshBin,
+  env = process.env,
+  platform = process.platform,
+  existsSync = fs.existsSync,
+  execFileSyncFn = execFileSync,
+  timeoutMs = 5000,
+} = {}) {
+  let compat;
+  try {
+    compat = loadCompatConfig(compatPath);
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'INVALID_COMPAT_CONFIG',
+      detectedVersion: null,
+      releaseTag: null,
+      rawBaseUrl: null,
+      installUrl: null,
+      knownTags: [],
+      dshBin: null,
+      errors: [err.message],
+      guidance: ['检查 .dsh/compat.json 文件是否完整且格式正确。'],
+    };
+  }
+
+  const resolved = resolveDshBinary({ dshBin, env, platform, existsSync });
+  if (!resolved) {
+    return {
+      ok: false,
+      code: 'CLI_NOT_FOUND',
+      detectedVersion: null,
+      releaseTag: null,
+      rawBaseUrl: null,
+      installUrl: null,
+      knownTags: Object.values(compat.releaseTags),
+      dshBin: null,
+      errors: [
+        dshBin
+          ? `Specified DSH CLI binary does not exist: ${dshBin}`
+          : 'Could not locate DSH CLI (`dsh` not found on PATH, DSH_BIN not set, and default macOS Desktop CLI not found).',
+      ],
+      guidance: buildGuidance(compat),
+    };
+  }
+
+  const versionResult = detectDshVersion({
+    binPath: resolved.binPath,
+    execFileSyncFn,
+    timeoutMs,
+    env,
+  });
+
+  if (!versionResult.ok) {
+    return {
+      ok: false,
+      code: versionResult.code,
+      detectedVersion: null,
+      releaseTag: null,
+      rawBaseUrl: null,
+      installUrl: null,
+      knownTags: Object.values(compat.releaseTags),
+      dshBin: resolved.binPath,
+      errors: [versionResult.error],
+      guidance: buildGuidance(compat),
+    };
+  }
+
+  const tagResult = resolveReleaseTag(versionResult.version, compat);
+  if (!tagResult.ok) {
+    return {
+      ok: false,
+      code: 'NO_MATCHING_TAG',
+      detectedVersion: versionResult.version,
+      releaseTag: null,
+      rawBaseUrl: null,
+      installUrl: null,
+      knownTags: tagResult.knownTags,
+      dshBin: resolved.binPath,
+      errors: [
+        `No release tag matches DSH ${versionResult.version} (known tags: ${tagResult.knownTags.join(', ')}).`,
+      ],
+      guidance: buildGuidance(compat),
+    };
+  }
+
+  return {
+    ok: true,
+    code: 'OK',
+    detectedVersion: versionResult.version,
+    releaseTag: tagResult.tag,
+    rawBaseUrl: tagResult.rawBaseUrl,
+    installUrl: tagResult.installUrl,
+    knownTags: tagResult.knownTags,
+    dshBin: resolved.binPath,
+    dshBinSource: resolved.source,
+    errors: [],
+    guidance: [],
+  };
 }
 
 /**
@@ -350,8 +531,9 @@ export function runPreflight({
 
   const detectedVersion = versionResult.version;
   if (!isSupportedVersion(detectedVersion, compat.supportedVersions)) {
+    const tagMatch = resolveReleaseTag(detectedVersion, compat);
     errors.push(
-      `Incompatible DSH version: detected ${detectedVersion}, but this repository only supports ${compat.supportedVersions.join(', ')}.`,
+      `Incompatible DSH version: detected ${detectedVersion}, but this tag (${compat.releaseTag}) only supports ${compat.supportedVersions.join(', ')}.`,
     );
     return {
       ok: false,
@@ -359,9 +541,12 @@ export function runPreflight({
       profile,
       detectedVersion,
       supportedVersions: compat.supportedVersions,
+      releaseTag: compat.releaseTag,
+      recommendedTag: tagMatch.ok ? tagMatch.tag : null,
+      recommendedInstallUrl: tagMatch.ok ? tagMatch.installUrl : null,
       dshBin: resolved.binPath,
       errors,
-      guidance: buildGuidance(compat),
+      guidance: buildGuidance(compat, tagMatch.ok ? tagMatch.tag : null),
     };
   }
 
@@ -374,6 +559,7 @@ export function runPreflight({
     profile,
     detectedVersion,
     supportedVersions: compat.supportedVersions,
+    releaseTag: compat.releaseTag,
     dshBin: resolved.binPath,
     dshBinSource: resolved.source,
     targetProfileDir,
@@ -389,6 +575,7 @@ export function parseCliArgs(argv) {
     compatPath: undefined,
     dshBin: undefined,
     checkRepo: undefined,
+    resolveTag: false,
     json: false,
     help: false,
   };
@@ -397,6 +584,8 @@ export function parseCliArgs(argv) {
     const token = argv[i];
     if (token === '-h' || token === '--help') {
       args.help = true;
+    } else if (token === '--resolve-tag') {
+      args.resolveTag = true;
     } else if (token === '--json') {
       args.json = true;
     } else if (token === '--check-repo') {
@@ -425,9 +614,11 @@ export function parseCliArgs(argv) {
 
 function printUsage() {
   console.log(`Usage: node .dsh/preflight.mjs --profile <web|desktop> [options]
+       node .dsh/preflight.mjs --resolve-tag [options]
 
 Options:
-  --profile <web|desktop>  Target DSH profile to validate (required)
+  --profile <web|desktop>  Target DSH profile to validate (required unless --resolve-tag)
+  --resolve-tag            Resolve the immutable Git tag (dsh-<version>) matching local dsh --version
   --compat <path>          Path to compat.json (defaults to .dsh/compat.json)
   --dsh-bin <path>         Explicit path to the dsh CLI binary
   --check-repo             Force validation of profiles/* and plugins/* version metadata
@@ -449,6 +640,36 @@ function main() {
   if (args.help) {
     printUsage();
     process.exit(0);
+  }
+
+  if (args.resolveTag) {
+    const result = runTagResolution({
+      compatPath: args.compatPath,
+      dshBin: args.dshBin,
+    });
+    if (args.json) {
+      const out = JSON.stringify(result, null, 2);
+      if (result.ok) {
+        console.log(out);
+      } else {
+        console.error(out);
+      }
+      process.exit(result.ok ? 0 : 1);
+    }
+    if (result.ok) {
+      console.log(
+        `[dsh-preflight] TAG: ${result.releaseTag} (DSH ${result.detectedVersion}, install: ${result.installUrl})`,
+      );
+      process.exit(0);
+    }
+    console.error(`[dsh-preflight] FAILED (${result.code})`);
+    for (const err of result.errors) {
+      console.error(`  - ${err}`);
+    }
+    for (const line of result.guidance) {
+      console.error(`  -> ${line}`);
+    }
+    process.exit(1);
   }
 
   const result = runPreflight({
