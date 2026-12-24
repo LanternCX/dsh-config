@@ -1,8 +1,13 @@
 {
   "dshVersion": "0.3.0-rc.5",
+  "releaseTag": "dsh-0.3.0-rc.5",
   "supportedVersions": [
     "0.3.0-rc.5"
   ],
+  "releaseTags": {
+    "0.3.0-rc.4": "dsh-0.3.0-rc.4",
+    "0.3.0-rc.5": "dsh-0.3.0-rc.5"
+  },
   "profiles": [
     "web",
     "desktop"
