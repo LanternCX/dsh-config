@@ -34,6 +34,8 @@ function git(cwd, ...args) {
 function createTempRepo() {
   const dir = mkdtempSync(path.join(tmpdir(), 'dsh-wf-test-'));
   git(dir, 'init', '-b', 'main');
+  git(dir, 'config', 'user.name', 'Test');
+  git(dir, 'config', 'user.email', 'test@example.com');
   writeFileSync(path.join(dir, 'README.md'), 'hello\n', 'utf8');
   git(dir, 'add', 'README.md');
   git(dir, 'commit', '-m', 'init');
