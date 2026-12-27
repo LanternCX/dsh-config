@@ -370,7 +370,7 @@ window.__ModuleLoader__.load({
         const forgePanel = this.forgePanel || getForgePanelRemote(this.ctx);
         try {
           if (forgePanel && typeof forgePanel.requestWorktree === 'function') {
-            const res = await forgePanel.requestWorktree(sessionId, fromRef, null);
+            const res = await forgePanel.requestWorktree(sessionId);
             accepted = Boolean(res?.ok);
           } else {
             const res = await this.postAction({ action: 'request', sessionId, from: fromRef });

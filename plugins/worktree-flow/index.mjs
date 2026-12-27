@@ -750,14 +750,22 @@ export function createActionHandler(ctx, options = {}) {
         if (!repo.isGit) return { ok: false, status: 400, code: 'not-git', error: 'Current workspace is not a Git repository.' };
 
         if (action === 'request') {
-          const forgePanel = getService(ctx, 'forgePanel');
-          if (!forgePanel || typeof forgePanel.requestWorktree !== 'function') {
-            return { ok: false, status: 503, code: 'forge-unavailable', error: 'Forge panel service is not available.' };
-          }
           const from = typeof body.from === 'string' && body.from.trim() ? body.from.trim() : null;
           const reqName = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : null;
           try {
-            await forgePanel.requestWorktree(agent.session, from, reqName, signal);
+            if (typeof worktrees?.request === 'function') {
+              await worktrees.request(agent.session, from, reqName, signal);
+              return { ok: true, from, name: reqName };
+            }
+            const forgePanel = getService(ctx, 'forgePanel');
+            if (!forgePanel || typeof forgePanel.requestWorktree !== 'function') {
+              return { ok: false, status: 503, code: 'forge-unavailable', error: 'Forge panel service is not available.' };
+            }
+            if (forgePanel.requestWorktree.length <= 2) {
+              await forgePanel.requestWorktree(agent.session, signal);
+            } else {
+              await forgePanel.requestWorktree(agent.session, from, reqName, signal);
+            }
             return { ok: true, from, name: reqName };
           } catch (err) {
             return { ok: false, status: 409, code: err?.code || 'request-failed', error: err?.message || 'Could not request worktree.' };
