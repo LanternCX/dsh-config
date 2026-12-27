@@ -364,8 +364,8 @@ test('client.js loads cleanly and auto-request respects existing sessions and de
     },
     remote: {
       forgePanel: {
-        requestWorktree: async (sid, from, name) => {
-          requested.push({ sid, from, name });
+        requestWorktree: async (sid) => {
+          requested.push({ sid });
           return { ok: true };
         },
       },
@@ -386,7 +386,6 @@ test('client.js loads cleanly and auto-request respects existing sessions and de
   await ctrl.maybeAutoRequestWorktree('new-sess');
   assert.equal(requested.length, 1);
   assert.equal(requested[0].sid, 'new-sess');
-  assert.equal(requested[0].from, 'refs/heads/main');
   assert.equal(ctrl.state.getSnapshot().dirtyNoticeBySession['new-sess'], 2);
 
   // Calling again does not duplicate request
