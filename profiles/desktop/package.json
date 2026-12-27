@@ -11,7 +11,8 @@
     "dsh-plugin-task-completion-notify": "file:../../plugins/task-completion-notify",
     "dsh-plugin-force-interrupt": "file:../../plugins/force-interrupt",
     "dsh-plugin-command-palette": "file:../../plugins/command-palette",
-    "dsh-plugin-keymap-presets": "file:../../plugins/keymap-presets"
+    "dsh-plugin-keymap-presets": "file:../../plugins/keymap-presets",
+    "dsh-plugin-worktree-flow": "file:../../plugins/worktree-flow"
   },
   "dsh": {
     "profile": {
@@ -28,7 +29,8 @@
         "dsh-plugin-task-completion-notify",
         "dsh-plugin-force-interrupt",
         "dsh-plugin-command-palette",
-        "dsh-plugin-keymap-presets"
+        "dsh-plugin-keymap-presets",
+        "dsh-plugin-worktree-flow"
       ]
     }
   }

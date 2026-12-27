@@ -14,7 +14,7 @@
 
 ## 包含的本地插件
 
-本仓库包含六个本地插件组合包，详细配置项、运行机制、降级逻辑与单插件排障见各自安装文档：
+本仓库包含七个本地插件组合包，详细配置项、运行机制、降级逻辑与单插件排障见各自安装文档：
 
 - **跨会话记忆**（`dsh-plugin-local-memory`）：[plugins/memory/INSTALL.md](../plugins/memory/INSTALL.md)
 - **消息编辑与回退**（`dsh-plugin-message-edit-rewind`）：[plugins/message-edit-rewind/INSTALL.md](../plugins/message-edit-rewind/INSTALL.md)
@@ -22,6 +22,7 @@
 - **强制打断对话**（`dsh-plugin-force-interrupt`）：[plugins/force-interrupt/INSTALL.md](../plugins/force-interrupt/INSTALL.md)
 - **快捷命令面板**（`dsh-plugin-command-palette`）：[plugins/command-palette/INSTALL.md](../plugins/command-palette/INSTALL.md)
 - **快捷键方案**（`dsh-plugin-keymap-presets`）：[plugins/keymap-presets/INSTALL.md](../plugins/keymap-presets/INSTALL.md)
+- **工作树工作流**（`dsh-plugin-worktree-flow`）：[plugins/worktree-flow/INSTALL.md](../plugins/worktree-flow/INSTALL.md)
 
 ## 安装步骤（Web / Desktop 通用流程）
 
@@ -53,7 +54,7 @@
        node preflight.mjs --profile <profile> --compat compat.json
        ```
    - **退出码非 `0` 时一律立即中止安装**：包括版本不匹配、无法识别版本号、找不到 DSH CLI 或包版本不一致。此时**禁止**执行任何 `dsh plugin add`，**禁止**修改任何 profile 与锁文件。
-3. 预检通过后，从同一 `<tag>` 读取目标 profile 的插件清单与配置补丁（Web：[profiles/web/package.json](../profiles/web/package.json)、[profiles/web/cordis.patch.yml](../profiles/web/cordis.patch.yml)；Desktop：[profiles/desktop/package.json](../profiles/desktop/package.json)、[profiles/desktop/cordis.patch.yml](../profiles/desktop/cordis.patch.yml)），以及六个本地插件 bundle 目录。在线安装时，以 `https://raw.githubusercontent.com/LanternCX/dsh-config/<tag>/` 为根，分别读取：
+3. 预检通过后，从同一 `<tag>` 读取目标 profile 的插件清单与配置补丁（Web：[profiles/web/package.json](../profiles/web/package.json)、[profiles/web/cordis.patch.yml](../profiles/web/cordis.patch.yml)；Desktop：[profiles/desktop/package.json](../profiles/desktop/package.json)、[profiles/desktop/cordis.patch.yml](../profiles/desktop/cordis.patch.yml)），以及七个本地插件 bundle 目录。在线安装时，以 `https://raw.githubusercontent.com/LanternCX/dsh-config/<tag>/` 为根，分别读取：
    - `.dsh/{compat.json,preflight.mjs}`
    - `profiles/<profile>/package.json`
    - `profiles/<profile>/cordis.patch.yml`
@@ -66,6 +67,7 @@
    - `plugins/force-interrupt/{package.json,index.mjs,cordis.patch.yml}`
    - `plugins/command-palette/{package.json,index.mjs,client.js,cordis.patch.yml}`
    - `plugins/keymap-presets/{package.json,index.mjs,client.js,cordis.patch.yml}`
+   - `plugins/worktree-flow/{package.json,index.mjs,client.js,cordis.patch.yml}`
    网络受限或已克隆仓库时可直接使用本地文件。
 4. 确认 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 目录存在，先将 `package.json`、`cordis.patch.yml`、`cordis.yml` 和已有锁文件备份到仓库外目录（如 `~/.dsh/backups/`）。
 5. 安装官方插件并同步 `dsh.profile.bundles`：
@@ -78,15 +80,16 @@
    - **强制打断对话**（[plugins/force-interrupt/INSTALL.md](../plugins/force-interrupt/INSTALL.md)）：在线安装时将 `plugins/force-interrupt/` 的 3 个文件保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/force-interrupt/`），已克隆仓库时可直接使用本地绝对路径；执行 `dsh plugin --profile <profile> add <本地 plugins/force-interrupt 目录路径>` 安装 `dsh-plugin-force-interrupt`（Host-only 组合包，复用现有「插话」模式）。
    - **快捷命令面板**（[plugins/command-palette/INSTALL.md](../plugins/command-palette/INSTALL.md)）：在线安装时将 `plugins/command-palette/` 的 4 个文件保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/command-palette/`），已克隆仓库时可直接使用本地绝对路径；执行 `dsh plugin --profile <profile> add <本地 plugins/command-palette 目录路径>` 安装 `dsh-plugin-command-palette`。
    - **快捷键方案**（[plugins/keymap-presets/INSTALL.md](../plugins/keymap-presets/INSTALL.md)）：在线安装时将 `plugins/keymap-presets/` 的 4 个文件保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/keymap-presets/`），已克隆仓库时可直接使用本地绝对路径；执行 `dsh plugin --profile <profile> add <本地 plugins/keymap-presets 目录路径>` 安装 `dsh-plugin-keymap-presets`。
-   - 六个组合包均声明了 `dsh.bundle.patch: "./cordis.patch.yml"`（除 `force-interrupt` 为 Host-only 外均声明了 `dsh.client`），`dsh plugin add` 会自动写入依赖、加入 `dsh.profile.bundles`，并在加载时同时挂载各自的 Host 插件与前端界面。
+   - **工作树工作流**（[plugins/worktree-flow/INSTALL.md](../plugins/worktree-flow/INSTALL.md)）：在线安装时将 `plugins/worktree-flow/` 的 4 个文件保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/worktree-flow/`），已克隆仓库时可直接使用本地绝对路径；执行 `dsh plugin --profile <profile> add <本地 plugins/worktree-flow 目录路径>` 安装 `dsh-plugin-worktree-flow`（依赖官方 `@deepseek-ai/dsh-experimental-forge-bundle`）。
+   - 七个组合包均声明了 `dsh.bundle.patch: "./cordis.patch.yml"`（除 `force-interrupt` 为 Host-only 外均声明了 `dsh.client`），`dsh plugin add` 会自动写入依赖、加入 `dsh.profile.bundles`，并在加载时同时挂载各自的 Host 插件与前端界面。
    - 若仅在 Web 版从克隆仓库临时测试 Host 插件（不改写本机 profile、不含前端界面），可使用 `dsh web --patch ./profiles/web/<plugin>.patch.yml`；Desktop 版由 Electron 直接拉起，不支持 CLI `--patch` 方式启动。
 7. 将 `profiles/<profile>/cordis.patch.yml` 合并到本机 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>/cordis.patch.yml`：
    - 已有 `id: permission` 时只更新其 `config.defaultPreset`，否则追加权限补丁。完全权限允许新会话在工作区外读写文件及直接执行命令，用户未明确同意时先确认。
    - Desktop 版如需默认以「插话」模式配合强制打断对话，可合并 `id: ui-conversation`（`busyEnter: steer`）。
-   - 不要在本机 `cordis.patch.yml` 中手动 `insert` `id: local-memory`、`id: message-edit-rewind`、`id: task-completion-notify`、`id: force-interrupt`、`id: command-palette` 或 `id: keymap-presets`（避免与组合包自带的 `cordis.patch.yml` 重复挂载）；若此前有旧的手动条目，先移除。
+   - 不要在本机 `cordis.patch.yml` 中手动 `insert` `id: local-memory`、`id: message-edit-rewind`、`id: task-completion-notify`、`id: force-interrupt`、`id: command-palette`、`id: keymap-presets` 或 `id: worktree-flow`（避免与组合包自带的 `cordis.patch.yml` 重复挂载）；若此前有旧的手动条目，先移除。
    - 保留其他 YAML 内容、模型/凭据配置、桌面账户配置、注释和 `!!js` 表达式。
 8. 在本机验证配置（不输出完整配置或密钥）：
-   - **Web 版**：运行 `dsh --profile web --dump-config` 确认官方插件、默认权限及 6 个自定义插件均已解析且未重复挂载。
+   - **Web 版**：运行 `dsh --profile web --dump-config` 确认官方插件、默认权限及 7 个自定义插件均已解析且未重复挂载。
    - **Desktop 版**：`dsh --profile desktop` 由 Electron 独占管理，CLI 直接执行 `dsh --profile desktop --dump-config` 会提示受 Electron 管理；可使用 Desktop 自带的 `dsh plugin --profile desktop` 管理依赖，并通过 `@deepseek-ai/dsh` 的 `runDumpConfig("desktop", false, [])`（或直接启动 DeepSeek Harness Desktop 客户端）验证配置解析且无重复挂载。
    - 若有本地仓库，可运行全量无浏览器测试验证插件契约与版本门禁：
      ```bash
