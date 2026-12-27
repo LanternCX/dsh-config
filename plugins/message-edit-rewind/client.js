@@ -219,7 +219,7 @@ window.__ModuleLoader__.load({
 
     const inject = [
       'remote',
-      'remote.session',
+      'remote:session',
       'slots',
       'locale',
       'contextMenus',

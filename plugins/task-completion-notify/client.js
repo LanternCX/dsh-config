@@ -330,7 +330,7 @@ window.__ModuleLoader__.load({
       start() {
         this.disposed = false;
         const stopCoord = this.coordinator.start();
-        const store = this.ctx.uiSession?.sessionStatus || this.ctx['uiSession.sessionStatus'];
+        const store = this.ctx.uiSession?.sessionStatus || this.ctx['uiSession:sessionStatus'] || this.ctx['uiSession.sessionStatus'];
         if (!store?.getSnapshot || !store?.subscribe) {
           return () => { this.disposed = true; stopCoord?.(); };
         }
@@ -547,7 +547,7 @@ window.__ModuleLoader__.load({
       return React.createElement(Toast, props);
     }
 
-    const inject = ['slots', 'locale', 'configForms', 'sessions', 'uiSession', 'uiSession.sessionStatus'];
+    const inject = ['slots', 'locale', 'configForms', 'sessions', 'uiSession', 'uiSession:sessionStatus'];
     function apply(ctx, syncedConfig = {}) {
       ctx.effect(() => ctx.locale.register(LOCALE_NAMESPACE, { en, zh }));
       const form = ctx.configForms.get(SETTINGS_NAMESPACE);
