@@ -220,7 +220,7 @@ window.__ModuleLoader__.load({
     function isSessionRunning(ctx, sessionId) {
       if (!sessionId) return false;
       try {
-        const statusMap = ctx?.['uiSession.sessionStatus']?.getSnapshot?.();
+        const statusMap = (ctx?.uiSession?.sessionStatus || ctx?.['uiSession:sessionStatus'] || ctx?.['uiSession.sessionStatus'])?.getSnapshot?.();
         if (statusMap && statusMap[sessionId] === 'running') return true;
       } catch { /* ignore */ }
       try {
@@ -1261,7 +1261,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    const inject = ['slots', 'locale', 'configForms', 'shortcuts', 'sessions', 'uiSession', 'uiSession.sessionStatus', 'sidebarRight'];
+    const inject = ['slots', 'locale', 'configForms', 'shortcuts', 'sessions', 'uiSession', 'uiSession:sessionStatus', 'sidebarRight'];
 
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(LOCALE_NAMESPACE, { en, zh }), 'worktree-flow: locales');
@@ -1271,7 +1271,7 @@ window.__ModuleLoader__.load({
 
       // Soft-inject official forgePanel remote when forge-bundle is active
       if (typeof ctx.inject === 'function') {
-        ctx.inject(['remote.forgePanel'], (child) => {
+        ctx.inject(['remote:forgePanel'], (child) => {
           controller.setForgePanel(child.remote?.forgePanel || null);
           const curId = getCurrentSessionId(ctx);
           if (curId) void controller.maybeAutoRequestWorktree(curId);
@@ -1313,7 +1313,7 @@ window.__ModuleLoader__.load({
           controller,
           hooks: {
             flow: controller.state,
-            ...(ctx['uiSession.sessionStatus'] ? { sessionStatus: ctx['uiSession.sessionStatus'] } : {}),
+            ...((ctx.uiSession?.sessionStatus || ctx['uiSession:sessionStatus']) ? { sessionStatus: ctx.uiSession?.sessionStatus || ctx['uiSession:sessionStatus'] } : {}),
           },
         }),
       }, WorktreeHeaderPill)), 'worktree-flow: header pill');
@@ -1329,7 +1329,7 @@ window.__ModuleLoader__.load({
           controller,
           hooks: {
             flow: controller.state,
-            ...(ctx['uiSession.sessionStatus'] ? { sessionStatus: ctx['uiSession.sessionStatus'] } : {}),
+            ...((ctx.uiSession?.sessionStatus || ctx['uiSession:sessionStatus']) ? { sessionStatus: ctx.uiSession?.sessionStatus || ctx['uiSession:sessionStatus'] } : {}),
           },
         }),
       }, WorktreeHeaderPill)), 'worktree-flow: hero pill');
