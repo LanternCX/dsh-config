@@ -12,19 +12,12 @@ window.__ModuleLoader__.load({
     const { createSnapshotStore } = require('@deepseek-ai/dsh-client-store');
     const {
       Button,
-      Checkbox,
-      Input,
-      Modal,
       Switch,
-      Toast,
-      Tooltip,
       IconBranchOutlineRegular,
       IconCheckOutlineRegular,
       IconChevronDownOutlineRegular,
-      IconCloseOutlineRegular,
       IconFilesDiffOutlineRegular,
       IconPlusOutlineRegular,
-      IconWarningTriangleOutlineRegular,
       IconWarningOutlineRegular,
     } = require('@deepseek-ai/dsh-client-ui-primitives/client');
 
@@ -75,27 +68,19 @@ window.__ModuleLoader__.load({
       'dock.ariaChanges': 'View uncommitted working-tree changes',
       'dock.ariaCompare': 'Compare branch commits with {base}',
       'menu.title': 'Worktrees',
-      'menu.copyPath': 'Copy path',
-      'menu.refresh': 'Refresh',
       'menu.runningGuard': 'Wait for the current response to finish before switching or creating a worktree.',
       'menu.sectionLocal': 'Local checkout',
       'menu.sectionWorktrees': 'Worktrees',
       'menu.emptyPool': 'No worktrees yet',
-      'menu.current': 'Current',
       'menu.dirtyCount': '{count} uncommitted',
       'menu.aheadCount': '↑{count}',
       'menu.linkedSessions': '{count} chat(s)',
       'menu.newWorktree': 'New worktree',
       'menu.changes': 'Uncommitted changes',
-      'menu.handoff': 'Bring changes back',
-      'menu.returnLocal': 'Switch to local checkout',
-      'menu.remove': 'Delete worktree',
+      'menu.actionFailed': 'Action failed: {message}',
       'changes.tabTitle': 'Changes',
       'changes.loading': 'Loading diff…',
       'changes.refresh': 'Refresh',
-      'changes.handoff': 'Bring changes back',
-      'changes.groupWorking': 'Working tree',
-      'changes.groupBranch': 'Branch compare',
       'changes.scope.uncommitted': 'Uncommitted',
       'changes.scope.unstaged': 'Unstaged',
       'changes.scope.staged': 'Staged',
@@ -116,41 +101,6 @@ window.__ModuleLoader__.load({
       'changes.truncated': 'Some untracked files were omitted.',
       'changes.commitsTitle': 'Commits ({count})',
       'changes.filesSummary': '{count} file(s)',
-      'handoff.title': 'Bring changes back',
-      'handoff.close': 'Close',
-      'handoff.branch': 'Worktree branch',
-      'handoff.workingClean': 'Working tree clean',
-      'handoff.workingDirty': 'Working tree: {staged} staged · {unstaged} unstaged · {untracked} untracked',
-      'handoff.branchAhead': 'Branch: ↑{ahead} ahead · ↓{behind} behind {base}',
-      'handoff.mainClean': 'Local checkout ({branch}) is clean',
-      'handoff.mainDirty': 'Local checkout ({branch}) has {count} uncommitted file(s) — stash or commit them first',
-      'handoff.commitSection': 'Commit working-tree changes',
-      'handoff.commitPlaceholder': 'Commit message',
-      'handoff.commitBtn': 'Commit',
-      'handoff.applySection': 'Hand off to local checkout',
-      'handoff.modeMerge': 'Merge into {branch}',
-      'handoff.modeApply': 'Apply patch to {branch}',
-      'handoff.cleanupAfter': 'Delete worktree after hand-off',
-      'handoff.deleteBranch': 'Also delete branch {branch}',
-      'handoff.mergeBtn': 'Merge into {branch}',
-      'handoff.applyBtn': 'Apply to {branch}',
-      'handoff.createPrBtn': 'Push & Create PR',
-      'handoff.cleanupSection': 'Delete worktree',
-      'handoff.cleanupWarn': 'This worktree has {dirty} uncommitted file(s) and {ahead} unmerged commit(s). Deleting it discards uncommitted files.',
-      'handoff.cleanupConfirm': 'Confirm deleting this worktree',
-      'handoff.cleanupBtn': 'Delete worktree',
-      'handoff.conflictTitle': 'Merge conflict — local checkout kept clean (merge aborted)',
-      'handoff.applyConflictTitle': 'Patch conflict — local checkout kept clean',
-      'handoff.prPrompt': 'Please push the current worktree branch and create a Pull Request for these changes.',
-      'toast.copied': 'Path copied',
-      'toast.switched': 'Switched to {branch}',
-      'toast.created': 'Created worktree {branch}',
-      'toast.committed': 'Committed ({commit})',
-      'toast.merged': 'Merged {branch} into local checkout',
-      'toast.applied': 'Applied changes to local checkout',
-      'toast.cleaned': 'Worktree deleted',
-      'toast.notGit': 'Current session is not in a Git repository.',
-      'toast.actionFailed': 'Worktree action failed: {message}',
     };
 
     const zh = {
@@ -170,27 +120,19 @@ window.__ModuleLoader__.load({
       'dock.ariaChanges': '查看当前工作区未提交变更',
       'dock.ariaCompare': '查看分支提交与 {base} 的对比',
       'menu.title': 'Git 工作树',
-      'menu.copyPath': '复制路径',
-      'menu.refresh': '刷新',
       'menu.runningGuard': '当前回复正在运行，请等待完成后再切换或新建工作树。',
       'menu.sectionLocal': '本地主目录',
       'menu.sectionWorktrees': '独立工作树',
       'menu.emptyPool': '暂无独立工作树',
-      'menu.current': '当前',
       'menu.dirtyCount': '{count} 未提交',
       'menu.aheadCount': '↑{count}',
       'menu.linkedSessions': '{count} 个会话',
       'menu.newWorktree': '新建工作树',
       'menu.changes': '未提交变更',
-      'menu.handoff': '合回主目录',
-      'menu.returnLocal': '切回本地主目录',
-      'menu.remove': '删除工作树',
+      'menu.actionFailed': '操作失败：{message}',
       'changes.tabTitle': '变更',
       'changes.loading': '正在加载变更…',
       'changes.refresh': '刷新',
-      'changes.handoff': '合回主目录',
-      'changes.groupWorking': '工作区改动',
-      'changes.groupBranch': '分支对比',
       'changes.scope.uncommitted': '未提交',
       'changes.scope.unstaged': '未暂存',
       'changes.scope.staged': '已暂存',
@@ -211,41 +153,6 @@ window.__ModuleLoader__.load({
       'changes.truncated': '部分未跟踪文件已省略。',
       'changes.commitsTitle': '分支提交（{count}）',
       'changes.filesSummary': '{count} 个文件',
-      'handoff.title': '合回主目录',
-      'handoff.close': '关闭',
-      'handoff.branch': '工作树分支',
-      'handoff.workingClean': '工作区干净',
-      'handoff.workingDirty': '工作区：{staged} 已暂存 · {unstaged} 未暂存 · {untracked} 未跟踪',
-      'handoff.branchAhead': '分支对比：领先 {base} {ahead} 个提交 · 落后 {behind} 个提交',
-      'handoff.mainClean': '本地主目录（{branch}）干净，可安全合回',
-      'handoff.mainDirty': '本地主目录（{branch}）有 {count} 处未提交改动，请先提交或暂存',
-      'handoff.commitSection': '提交工作区改动',
-      'handoff.commitPlaceholder': '输入提交信息',
-      'handoff.commitBtn': '提交',
-      'handoff.applySection': '合回本地主目录',
-      'handoff.modeMerge': '合并到 {branch}',
-      'handoff.modeApply': '以补丁应用到 {branch}',
-      'handoff.cleanupAfter': '合回后删除该工作树',
-      'handoff.deleteBranch': '同时删除分支 {branch}',
-      'handoff.mergeBtn': '合并到 {branch}',
-      'handoff.applyBtn': '应用到 {branch}',
-      'handoff.createPrBtn': '推送并创建 PR',
-      'handoff.cleanupSection': '删除工作树',
-      'handoff.cleanupWarn': '该工作树还有 {dirty} 处未提交改动和 {ahead} 个未合并提交，删除将丢弃未提交文件。',
-      'handoff.cleanupConfirm': '确认删除此工作树',
-      'handoff.cleanupBtn': '删除工作树',
-      'handoff.conflictTitle': '合并发生冲突 — 本地主目录已自动回滚保持干净',
-      'handoff.applyConflictTitle': '补丁应用冲突 — 本地主目录已保持干净',
-      'handoff.prPrompt': '请将当前工作树分支推送到远端，并为这些改动创建 Pull Request。',
-      'toast.copied': '已复制路径',
-      'toast.switched': '已切换到 {branch}',
-      'toast.created': '已创建工作树 {branch}',
-      'toast.committed': '已提交（{commit}）',
-      'toast.merged': '已将 {branch} 合并到本地主目录',
-      'toast.applied': '已将改动应用到本地主目录',
-      'toast.cleaned': '已删除工作树',
-      'toast.notGit': '当前会话不在 Git 仓库中。',
-      'toast.actionFailed': '工作树操作失败：{message}',
     };
 
     function formatChangesAddress(sessionId) {
@@ -295,35 +202,13 @@ window.__ModuleLoader__.load({
       return false;
     }
 
-    function copyTextToClipboard(text) {
-      if (!text) return Promise.resolve(false);
-      if (navigator?.clipboard?.writeText) {
-        return navigator.clipboard.writeText(text).then(() => true, () => false);
-      }
-      try {
-        const el = document.createElement('textarea');
-        el.value = text;
-        el.style.position = 'fixed';
-        el.style.opacity = '0';
-        document.body.appendChild(el);
-        el.select();
-        const ok = document.execCommand('copy');
-        document.body.removeChild(el);
-        return Promise.resolve(ok);
-      } catch {
-        return Promise.resolve(false);
-      }
-    }
-
     function createWorktreeController(ctx, t) {
       const store = createSnapshotStore({
         bySession: {},
         diffBySession: {},
         scopeBySession: {},
         menuSessionId: null,
-        handoffSessionId: null,
         busy: false,
-        toast: null,
       });
 
       function setState(updater) {
@@ -334,7 +219,6 @@ window.__ModuleLoader__.load({
       }
 
       const autoRequested = new Set();
-      let toastTimer = null;
 
       function getDefaultWorktreeSetting() {
         try {
@@ -342,14 +226,6 @@ window.__ModuleLoader__.load({
           if (typeof val === 'boolean') return val;
         } catch { /* ignore */ }
         return true;
-      }
-
-      function showToast(text, tone = 'success') {
-        if (toastTimer) clearTimeout(toastTimer);
-        setState((prev) => ({ ...prev, toast: { text, tone, id: Date.now() } }));
-        toastTimer = setTimeout(() => {
-          setState((prev) => ({ ...prev, toast: null }));
-        }, 3200);
       }
 
       async function fetchStatus(sessionId, { force = false } = {}) {
@@ -517,45 +393,13 @@ window.__ModuleLoader__.load({
         } catch { /* ignore */ }
       }
 
-      function openHandoff(sessionId) {
-        if (!sessionId) return;
-        setState((prev) => ({ ...prev, menuSessionId: null, handoffSessionId: sessionId }));
-        void fetchStatus(sessionId, { force: true });
-      }
-
-      function fillPrDraft(sessionId) {
-        try {
-          const conversation = ctx?.get?.('conversation') ?? ctx?.conversation;
-          const prompt = t('handoff.prPrompt');
-          const scope = ctx?.sessions?.scope?.(sessionId);
-          if (conversation?.input?.for && scope) {
-            const handle = conversation.input.for(scope);
-            if (handle?.setText) {
-              handle.setText(prompt);
-              handle.focus?.();
-              return true;
-            }
-          }
-          if (conversation?.input?.requestDraftInitialization) {
-            conversation.input.requestDraftInitialization({ sessionId }, { text: prompt });
-            return true;
-          }
-        } catch { /* ignore */ }
-        void copyTextToClipboard(t('handoff.prPrompt'));
-        showToast(t('toast.copied'));
-        return false;
-      }
-
       return {
         store,
         t,
         fetchStatus,
         fetchDiff,
         runAction,
-        showToast,
         openChanges,
-        openHandoff,
-        fillPrDraft,
         toggleMenu(sessionId) {
           setState((prev) => {
             const next = prev.menuSessionId === sessionId ? null : sessionId;
@@ -565,9 +409,6 @@ window.__ModuleLoader__.load({
         },
         closeMenu() {
           setState((prev) => (prev.menuSessionId ? { ...prev, menuSessionId: null } : prev));
-        },
-        closeHandoff() {
-          setState((prev) => (prev.handoffSessionId ? { ...prev, handoffSessionId: null } : prev));
         },
       };
     }
@@ -755,6 +596,7 @@ window.__ModuleLoader__.load({
     function WorktreeMenuPopover({ anchorRef, sessionId, data, controller, ctx, t }) {
       const popRef = React.useRef(null);
       const [pos, setPos] = React.useState({ left: 16, bottom: 56 });
+      const [actionError, setActionError] = React.useState(null);
       const busy = useStore(controller.store, (s) => s.busy);
       const running = Boolean(data.running) || isSessionRunning(ctx, sessionId);
 
@@ -789,28 +631,27 @@ window.__ModuleLoader__.load({
         };
       }, [anchorRef, controller]);
 
-      const current = data.current || data.main;
       const poolWorktrees = (data.worktrees || []).filter((w) => !w.isMain);
 
       const handleSwitch = async (wt) => {
         if (running || busy || wt.isCurrent) return;
+        setActionError(null);
         const res = await controller.runAction(sessionId, 'enter', { path: wt.path, name: wt.poolName || '' });
         if (res.ok) {
           controller.closeMenu();
-          controller.showToast(t('toast.switched', { branch: wt.branch || wt.name }));
         } else {
-          controller.showToast(t('toast.actionFailed', { message: res.error || res.code || '' }), 'error');
+          setActionError(t('menu.actionFailed', { message: res.error || res.code || '' }));
         }
       };
 
       const handleCreate = async () => {
         if (running || busy) return;
+        setActionError(null);
         const res = await controller.runAction(sessionId, 'create', {});
         if (res.ok) {
           controller.closeMenu();
-          controller.showToast(t('toast.created', { branch: res.worktree?.branch || '' }));
         } else {
-          controller.showToast(t('toast.actionFailed', { message: res.error || res.code || '' }), 'error');
+          setActionError(t('menu.actionFailed', { message: res.error || res.code || '' }));
         }
       };
 
@@ -863,31 +704,6 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'dsh-wf-menu-header' },
           React.createElement('span', { className: 'dsh-wf-menu-title' }, t('menu.title')),
-          React.createElement(
-            'div',
-            { className: 'dsh-wf-menu-header-actions' },
-            React.createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-wf-link-btn',
-                onClick: async () => {
-                  const ok = await copyTextToClipboard(current?.path || '');
-                  if (ok) controller.showToast(t('toast.copied'));
-                },
-              },
-              t('menu.copyPath'),
-            ),
-            React.createElement(
-              'button',
-              {
-                type: 'button',
-                className: 'dsh-wf-link-btn',
-                onClick: () => void controller.fetchStatus(sessionId, { force: true }),
-              },
-              t('menu.refresh'),
-            ),
-          ),
         ),
         running
           ? React.createElement(
@@ -896,6 +712,9 @@ window.__ModuleLoader__.load({
               React.createElement(IconWarningOutlineRegular, { size: 14 }),
               React.createElement('span', null, t('menu.runningGuard')),
             )
+          : null,
+        actionError
+          ? React.createElement('div', { className: 'dsh-wf-menu-error', role: 'alert' }, actionError)
           : null,
         React.createElement('div', { className: 'dsh-wf-menu-section' }, t('menu.sectionLocal')),
         data.main ? renderRow(data.main) : null,
@@ -929,19 +748,6 @@ window.__ModuleLoader__.load({
             },
             t('menu.changes'),
           ),
-          !current?.isMain
-            ? React.createElement(
-                Button,
-                {
-                  size: 'sm',
-                  variant: 'primary',
-                  disabled: running || busy,
-                  'data-worktree-flow-handoff': '',
-                  onClick: () => controller.openHandoff(sessionId),
-                },
-                t('menu.handoff'),
-              )
-            : null,
         ),
       );
 
@@ -1102,18 +908,6 @@ window.__ModuleLoader__.load({
                   },
                   t('changes.refresh'),
                 ),
-                data && !data.isMain
-                  ? React.createElement(
-                      Button,
-                      {
-                        size: 'sm',
-                        variant: 'primary',
-                        'data-worktree-flow-changes-handoff': '',
-                        onClick: () => controller.openHandoff(sessionId),
-                      },
-                      t('changes.handoff'),
-                    )
-                  : null,
               ),
             ),
             React.createElement(
@@ -1206,259 +1000,7 @@ window.__ModuleLoader__.load({
       };
     }
 
-    // --- Handoff / Finish Modal (Codex "Bring changes back") ---
-
-    function WorktreeHandoffModal({ sessionId, controller, t }) {
-      const entry = useStore(controller.store, (s) => s.bySession[sessionId]);
-      const busy = useStore(controller.store, (s) => s.busy);
-      const data = entry?.data;
-      const current = data?.current;
-      const main = data?.main;
-
-      const [commitMsg, setCommitMsg] = React.useState('');
-      const [mode, setMode] = React.useState('merge');
-      const [cleanupAfter, setCleanupAfter] = React.useState(true);
-      const [deleteBranch, setDeleteBranch] = React.useState(true);
-      const [cleanupConfirmed, setCleanupConfirmed] = React.useState(false);
-      const [conflictState, setConflictState] = React.useState(null);
-      const [actionError, setActionError] = React.useState(null);
-
-      if (!data || !current || current.isMain) return null;
-
-      const dirty = current.dirty || { staged: 0, unstaged: 0, untracked: 0, total: 0 };
-      const mainDirtyTotal = main?.dirty?.total || 0;
-      const mainBranch = data.mainBranch || 'main';
-      const ahead = current.ahead || 0;
-      const behind = current.behind || 0;
-      const needsConfirm = dirty.total > 0 || ahead > 0;
-
-      const handleCommit = async () => {
-        setActionError(null);
-        const res = await controller.runAction(sessionId, 'commit', { message: commitMsg });
-        if (res.ok) {
-          setCommitMsg('');
-          controller.showToast(t('toast.committed', { commit: res.commit || '' }));
-        } else {
-          setActionError(res.error || res.code);
-        }
-      };
-
-      const handleHandoff = async () => {
-        setActionError(null);
-        setConflictState(null);
-        const res = await controller.runAction(sessionId, 'merge', {
-          mode,
-          targetBranch: mainBranch,
-          commitMessage: commitMsg.trim() || undefined,
-          cleanup: cleanupAfter,
-          deleteBranch: cleanupAfter && deleteBranch,
-        });
-        if (res.ok) {
-          controller.closeHandoff();
-          controller.showToast(mode === 'apply' ? t('toast.applied') : t('toast.merged', { branch: current.branch || '' }));
-        } else if (res.code === 'merge-conflict' || res.code === 'apply-conflict') {
-          setConflictState({ code: res.code, conflicts: res.conflicts || [], error: res.error });
-        } else {
-          setActionError(res.error || res.code);
-        }
-      };
-
-      const handleCleanup = async () => {
-        setActionError(null);
-        const res = await controller.runAction(sessionId, 'cleanup', {
-          worktreePath: current.path,
-          force: needsConfirm ? cleanupConfirmed : false,
-          deleteBranch,
-        });
-        if (res.ok) {
-          controller.closeHandoff();
-          controller.showToast(t('toast.cleaned'));
-        } else {
-          setActionError(res.error || res.code);
-        }
-      };
-
-      return React.createElement(
-        Modal,
-        { open: true, onClose: () => controller.closeHandoff(), title: t('handoff.title') },
-        React.createElement(
-          'div',
-          { className: 'dsh-wf-modal', 'data-worktree-flow-handoff-modal': '' },
-          React.createElement(
-            'div',
-            { className: 'dsh-wf-summary-box' },
-            React.createElement('div', { className: 'dsh-wf-summary-line' }, `${t('handoff.branch')}: ${current.branch || current.head || 'HEAD'}`),
-            React.createElement(
-              'div',
-              { className: 'dsh-wf-summary-line' },
-              dirty.total > 0
-                ? t('handoff.workingDirty', { staged: dirty.staged, unstaged: dirty.unstaged, untracked: dirty.untracked })
-                : t('handoff.workingClean'),
-            ),
-            React.createElement(
-              'div',
-              { className: 'dsh-wf-summary-line' },
-              t('handoff.branchAhead', { ahead, behind, base: mainBranch }),
-            ),
-            React.createElement(
-              'div',
-              { className: `dsh-wf-summary-line ${mainDirtyTotal > 0 ? 'is-warn' : 'is-ok'}` },
-              mainDirtyTotal > 0
-                ? t('handoff.mainDirty', { branch: mainBranch, count: mainDirtyTotal })
-                : t('handoff.mainClean', { branch: mainBranch }),
-            ),
-          ),
-          conflictState
-            ? React.createElement(
-                'div',
-                { className: 'dsh-wf-error-box', role: 'alert' },
-                React.createElement('div', { className: 'dsh-wf-error-title' }, conflictState.code === 'apply-conflict' ? t('handoff.applyConflictTitle') : t('handoff.conflictTitle')),
-                conflictState.conflicts.length > 0
-                  ? React.createElement('ul', { className: 'dsh-wf-conflict-list' }, conflictState.conflicts.map((f) => React.createElement('li', { key: f }, f)))
-                  : React.createElement('div', null, conflictState.error),
-              )
-            : null,
-          actionError ? React.createElement('div', { className: 'dsh-wf-error-box', role: 'alert' }, actionError) : null,
-          dirty.total > 0
-            ? React.createElement(
-                'div',
-                { className: 'dsh-wf-section' },
-                React.createElement('div', { className: 'dsh-wf-section-title' }, t('handoff.commitSection')),
-                React.createElement(
-                  'div',
-                  { className: 'dsh-wf-row' },
-                  React.createElement(Input, {
-                    value: commitMsg,
-                    onChange: (e) => setCommitMsg(e?.target ? e.target.value : String(e || '')),
-                    placeholder: t('handoff.commitPlaceholder'),
-                    'data-worktree-flow-commit-input': '',
-                  }),
-                  React.createElement(
-                    Button,
-                    {
-                      size: 'sm',
-                      variant: 'outline',
-                      disabled: busy || !commitMsg.trim(),
-                      'data-worktree-flow-commit-btn': '',
-                      onClick: handleCommit,
-                    },
-                    t('handoff.commitBtn'),
-                  ),
-                ),
-              )
-            : null,
-          React.createElement(
-            'div',
-            { className: 'dsh-wf-section' },
-            React.createElement('div', { className: 'dsh-wf-section-title' }, t('handoff.applySection')),
-            React.createElement(
-              'div',
-              { className: 'dsh-wf-mode-tabs' },
-              React.createElement(
-                'button',
-                { type: 'button', className: `dsh-wf-mode-tab ${mode === 'merge' ? 'is-active' : ''}`, onClick: () => setMode('merge') },
-                t('handoff.modeMerge', { branch: mainBranch }),
-              ),
-              React.createElement(
-                'button',
-                { type: 'button', className: `dsh-wf-mode-tab ${mode === 'apply' ? 'is-active' : ''}`, onClick: () => setMode('apply') },
-                t('handoff.modeApply', { branch: mainBranch }),
-              ),
-            ),
-            React.createElement(
-              'label',
-              { className: 'dsh-wf-check-row' },
-              React.createElement(Checkbox, { checked: cleanupAfter, onChange: (v) => setCleanupAfter(Boolean(v)) }),
-              React.createElement('span', null, t('handoff.cleanupAfter')),
-            ),
-            cleanupAfter && current.branch
-              ? React.createElement(
-                  'label',
-                  { className: 'dsh-wf-check-row' },
-                  React.createElement(Checkbox, { checked: deleteBranch, onChange: (v) => setDeleteBranch(Boolean(v)) }),
-                  React.createElement('span', null, t('handoff.deleteBranch', { branch: current.branch })),
-                )
-              : null,
-            React.createElement(
-              'div',
-              { className: 'dsh-wf-row' },
-              React.createElement(
-                Button,
-                {
-                  size: 'sm',
-                  variant: 'primary',
-                  disabled: busy || mainDirtyTotal > 0 || (mode === 'merge' && dirty.total > 0 && !commitMsg.trim()),
-                  'data-worktree-flow-merge-btn': '',
-                  onClick: handleHandoff,
-                },
-                mode === 'apply' ? t('handoff.applyBtn', { branch: mainBranch }) : t('handoff.mergeBtn', { branch: mainBranch }),
-              ),
-              React.createElement(
-                Button,
-                {
-                  size: 'sm',
-                  variant: 'outline',
-                  disabled: busy,
-                  onClick: () => {
-                    controller.closeHandoff();
-                    controller.fillPrDraft(sessionId);
-                  },
-                },
-                t('handoff.createPrBtn'),
-              ),
-            ),
-          ),
-          React.createElement(
-            'div',
-            { className: 'dsh-wf-section is-danger' },
-            React.createElement('div', { className: 'dsh-wf-section-title' }, t('handoff.cleanupSection')),
-            needsConfirm
-              ? React.createElement(
-                  React.Fragment,
-                  null,
-                  React.createElement('div', { className: 'dsh-wf-warn-text' }, t('handoff.cleanupWarn', { dirty: dirty.total, ahead })),
-                  React.createElement(
-                    'label',
-                    { className: 'dsh-wf-check-row' },
-                    React.createElement(Checkbox, { checked: cleanupConfirmed, onChange: (v) => setCleanupConfirmed(Boolean(v)) }),
-                    React.createElement('span', null, t('handoff.cleanupConfirm')),
-                  ),
-                )
-              : null,
-            React.createElement(
-              Button,
-              {
-                size: 'sm',
-                variant: 'outline',
-                disabled: busy || (needsConfirm && !cleanupConfirmed),
-                'data-worktree-flow-cleanup-btn': '',
-                onClick: handleCleanup,
-              },
-              t('handoff.cleanupBtn'),
-            ),
-          ),
-        ),
-      );
-    }
-
-    function createOverlayComponent(controller) {
-      return function WorktreeOverlay({ t }) {
-        const toast = useStore(controller.store, (s) => s.toast);
-        const handoffSessionId = useStore(controller.store, (s) => s.handoffSessionId);
-        return React.createElement(
-          React.Fragment,
-          null,
-          handoffSessionId
-            ? React.createElement(WorktreeHandoffModal, { sessionId: handoffSessionId, controller, t: t || controller.t })
-            : null,
-          toast
-            ? React.createElement(Toast, { key: toast.id, open: true, message: toast.text, tone: toast.tone })
-            : null,
-        );
-      };
-    }
-
-    function createShortcutCommand(controller, t) {
+    function createShortcutCommand(t) {
       return {
         id: SHORTCUT_COMMAND_ID,
         label: () => t('shortcut.open'),
@@ -1498,10 +1040,8 @@ window.__ModuleLoader__.load({
         '.dsh-wf-menu{position:fixed;z-index:1200;width:320px;max-height:70vh;overflow-y:auto;padding:8px;border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-alias-bg-module-platform,#fff);border:1px solid var(--dsw-alias-border-default,rgba(128,128,128,.2));box-shadow:0 12px 32px rgba(0,0,0,.18);display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--dsw-alias-label-primary)}',
         '.dsh-wf-menu-header{display:flex;align-items:center;justify-content:space-between;padding:2px 4px 4px}',
         '.dsh-wf-menu-title{font-weight:600;font-size:12px}',
-        '.dsh-wf-menu-header-actions{display:flex;gap:8px}',
-        '.dsh-wf-link-btn{border:none;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer;padding:2px 4px;border-radius:4px}',
-        '.dsh-wf-link-btn:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}',
         '.dsh-wf-menu-guard{display:flex;align-items:flex-start;gap:6px;padding:6px 8px;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-status-warning,#d97706) 12%,transparent);color:var(--dsw-alias-status-warning,#d97706);line-height:16px}',
+        '.dsh-wf-menu-error{padding:6px 8px;border-radius:6px;background:rgba(220,38,38,.1);color:#dc2626;line-height:16px}',
         '.dsh-wf-menu-section{font-size:11px;font-weight:500;color:var(--dsw-alias-label-tertiary,var(--dsw-alias-label-secondary));padding:4px 6px 2px}',
         '.dsh-wf-menu-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer}',
         '.dsh-wf-menu-row:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12))}',
@@ -1557,21 +1097,6 @@ window.__ModuleLoader__.load({
         '.dsh-wf-diff-line.is-hunk{color:var(--dsw-alias-brand-primary,#2563eb);background:rgba(37,99,235,.07)}',
         '.dsh-wf-diff-line.is-add{background:rgba(22,163,74,.13)}',
         '.dsh-wf-diff-line.is-del{background:rgba(220,38,38,.13)}',
-        '.dsh-wf-modal{display:flex;flex-direction:column;gap:12px;font-size:13px}',
-        '.dsh-wf-summary-box{padding:10px 12px;border-radius:8px;background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.08));display:flex;flex-direction:column;gap:4px;font-size:12px}',
-        '.dsh-wf-summary-line.is-warn{color:var(--dsw-alias-status-warning,#d97706)}',
-        '.dsh-wf-summary-line.is-ok{color:#16a34a}',
-        '.dsh-wf-section{display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-default,rgba(128,128,128,.16))}',
-        '.dsh-wf-section-title{font-weight:600;font-size:12px}',
-        '.dsh-wf-row{display:flex;align-items:center;gap:8px}',
-        '.dsh-wf-mode-tabs{display:flex;gap:6px}',
-        '.dsh-wf-mode-tab{flex:1;padding:6px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-default,rgba(128,128,128,.2));background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer}',
-        '.dsh-wf-mode-tab.is-active{border-color:var(--dsw-alias-brand-primary,#2563eb);color:var(--dsw-alias-label-primary);font-weight:500}',
-        '.dsh-wf-check-row{display:inline-flex;align-items:center;gap:8px;font-size:12px;cursor:pointer}',
-        '.dsh-wf-warn-text{font-size:12px;color:var(--dsw-alias-status-warning,#d97706)}',
-        '.dsh-wf-error-box{padding:8px 10px;border-radius:8px;background:rgba(220,38,38,.1);color:#dc2626;font-size:12px}',
-        '.dsh-wf-error-title{font-weight:600;margin-bottom:4px}',
-        '.dsh-wf-conflict-list{margin:4px 0 0 16px;padding:0}',
         '.dsh-wf-setting-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0}',
         '.dsh-wf-setting-copy{display:flex;flex-direction:column;gap:2px}',
         '.dsh-wf-setting-title{font-size:14px;font-weight:500;color:var(--dsw-alias-label-primary)}',
@@ -1591,7 +1116,6 @@ window.__ModuleLoader__.load({
 
       const WorktreeComposerDock = createComposerDockComponent(controller, ctx);
       const WorktreeChangesTab = createChangesTabComponent(controller);
-      const WorktreeOverlay = createOverlayComponent(controller);
 
       // General settings item
       ctx.effect(() => {
@@ -1689,19 +1213,8 @@ window.__ModuleLoader__.load({
         locale: LOCALE_NAMESPACE,
       }, ChangesTabTitle)), 'worktree-flow: changes tab title');
 
-      // Shortcut + overlay (handoff modal & toast)
-      ctx.effect(() => ctx.slots.inject('shell.overlay', () => {
-        const disposeShortcut = ctx.shortcuts.register(createShortcutCommand(controller, t));
-        const disposeSlot = ctx.slots.register({
-          name: 'shell.overlay',
-          id: 'worktree-flow.overlay',
-          locale: LOCALE_NAMESPACE,
-        }, WorktreeOverlay);
-        return () => {
-          disposeSlot?.();
-          disposeShortcut?.();
-        };
-      }), 'worktree-flow: overlay');
+      // Shortcut to open the bottom worktree menu
+      ctx.effect(() => ctx.shortcuts.register(createShortcutCommand(t)), 'worktree-flow: shortcut');
     }
 
     exports.inject = inject;

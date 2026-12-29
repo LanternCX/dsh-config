@@ -1,9 +1,9 @@
-// Real Chrome CDP E2E test & capture script for redesigned dsh-plugin-worktree-flow.
+// Real Chrome CDP E2E test & capture script for dsh-plugin-worktree-flow.
 // Spins up an isolated DSH Web 0.4.0-rc.1 instance (temp DSH_HOME loading this repo's plugin)
 // pointed at a temporary Git repository, drives real Google Chrome via CDP to verify:
 // 1. Codex-aligned placement in conversation.composer.dock (no header pill / hero clutter)
 // 2. Working-tree diff (uncommitted/unstaged/staged) strictly separated from branch comparison
-// 3. Worktree create / switch / handoff (merge + cleanup) safety guards & end-to-end flow
+// 3. Worktree creation and switching between worktree & local main checkout (no handoff modal)
 // 4. Saves real Chinese UI close-up screenshots & interactive GIF to CAPTURE_DIR.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const CAPTURE_DIR = process.env.CAPTURE_DIR || '/tmp/worktree-flow-redesign-captures';
@@ -169,6 +170,69 @@ function setupIsolatedProfile(tempHome) {
   fs.symlinkSync(DIR, path.join(tempNm, 'dsh-plugin-worktree-flow'));
 }
 
+function seedCleanSession(tempHome, repoDir) {
+  const sessionId = `session-${randomUUID()}`;
+  const now = Date.now();
+  const slug = `-${repoDir.replace(/[\\/]/g, '-')}--`;
+  const sessionDir = path.join(tempHome, 'sessions', slug, sessionId);
+  fs.mkdirSync(sessionDir, { recursive: true });
+
+  const userText = '帮我检查当前仓库状态，准备在独立工作树中更新 app.js。';
+  const assistantText = '已确认当前仓库位于 `main` 分支。你可以在输入框底部随时新建或切换工作树，并在右侧「变更」面板查看未提交改动与分支对比。';
+  const events = [
+    { type: 'session', version: 4, id: sessionId, createdAt: now - 4000, cwd: repoDir, isSeeded: false, delegationDepth: 0, agentPreset: 'standard' },
+    { type: 'permission/preset', seq: 0, time: now - 3900, data: { preset: 'danger-full-access' } },
+    { type: 'session/end-seed', seq: 1, time: now - 3800, data: {} },
+    { type: 'turn/start', seq: 2, time: now - 3000, data: { turn: 1 } },
+    { type: 'step/start', seq: 3, time: now - 2900, data: { turn: 1, step: 1 } },
+    {
+      type: 'user/message',
+      seq: 4,
+      time: now - 2800,
+      data: {
+        content: [{ type: 'text', text: userText }],
+        source: { kind: 'user', rpcId: randomUUID(), clientTimeZone: 'Asia/Shanghai' },
+        role: 'user',
+        id: randomUUID(),
+      },
+      surfaceOp: 'append',
+    },
+    {
+      type: 'session/title',
+      seq: 5,
+      time: now - 2700,
+      data: { title: '在独立工作树中更新 app.js', messageSeqs: [4], source: { kind: 'fallback' } },
+    },
+    {
+      type: 'assistant/message',
+      seq: 6,
+      time: now - 1500,
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: assistantText }],
+          source: { kind: 'model', provider: 'deepseek', model: 'deepseek-chat' },
+          id: randomUUID(),
+        },
+        usage: { inputTokens: 120, outputTokens: 64, totalTokens: 184 },
+        stream: [],
+      },
+      surfaceOp: 'append',
+    },
+    { type: 'step/end', seq: 7, time: now - 1400, data: { turn: 1, step: 1 } },
+    { type: 'turn/end', seq: 8, time: now - 1300, data: { turn: 1, reason: { kind: 'completed' } } },
+    { type: 'session/end-seed', seq: 9, time: now - 1200, data: {} },
+  ];
+
+  const [headerEvent, ...bodyEvents] = events;
+  const headerFrame = zlib.zstdCompressSync(Buffer.from(`${JSON.stringify(headerEvent)}\n`, 'utf8'));
+  const bodyFrame = zlib.zstdCompressSync(Buffer.from(`${bodyEvents.map((e) => JSON.stringify(e)).join('\n')}\n`, 'utf8'));
+  fs.writeFileSync(path.join(sessionDir, 'session.v4.jsonl.zstd'), Buffer.concat([headerFrame, bodyFrame]));
+  return sessionId;
+}
+
 async function startIsolatedDshWeb(tempHome, port) {
   return new Promise((resolve, reject) => {
     const proc = spawn(DSH_BIN, ['web', '--no-open', '--port', String(port)], {
@@ -186,7 +250,7 @@ async function startIsolatedDshWeb(tempHome, port) {
       const m = output.match(/dsh web:\s+(http:\/\/127\.0\.0\.1:\d+\/\?token=[^\s]+)/);
       if (m) {
         clearTimeout(timer);
-        resolve({ proc, url: m[1] });
+        resolve({ proc, url: m[1], getLogs: () => output });
       }
     };
     proc.stdout.on('data', onData);
@@ -218,13 +282,15 @@ async function main() {
   git(repoDir, 'commit', '-m', 'chore: initial commit');
   fs.writeFileSync(path.join(repoDir, 'local-notes.txt'), 'main untracked note\n', 'utf8');
 
-  // 2. Seed isolated DSH_HOME with our workspace's worktree-flow plugin
+  // 2. Seed isolated DSH_HOME with our workspace's worktree-flow plugin & a clean Chinese conversation
   setupIsolatedProfile(tempHome);
+  const seededSessionId = seedCleanSession(tempHome, repoDir);
   fs.mkdirSync(path.join(tempHome, 'storages'), { recursive: true });
   const wsId = randomUUID();
+  const envId = randomUUID();
   const nowIso = new Date().toISOString();
   fs.writeFileSync(path.join(tempHome, 'storages', 'workspace.json'), JSON.stringify({
-    unit: { name: 'workspace', version: 2 },
+    unit: { name: 'workspace', version: 3 },
     global: {
       initialized: true,
       defaultWorkspaceId: wsId,
@@ -235,9 +301,16 @@ async function main() {
     tables: {
       workspaces: {
         [wsId]: {
-          path: repoDir,
           title: 'demo-repo',
-          sessionIds: [],
+          defaultEnvironmentId: envId,
+          sessionIds: [seededSessionId],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      },
+      environments: {
+        [envId]: {
+          resources: [{ kind: 'dir', path: repoDir }],
           createdAt: nowIso,
           updatedAt: nowIso,
         },
@@ -294,49 +367,35 @@ async function main() {
     await cdp.send('Page.enable');
     await sleep(3000);
 
-    // Ensure Chinese locale is active
+    // Ensure Chinese locale is active and open our seeded clean conversation
     await cdp.eval(`localStorage.setItem('dsh.locale', 'zh');`);
 
-    // Wait for UI to hydrate (either already showing demo-repo composer or sidebar workspace row)
-    const openedOrReady = await waitFor(() => cdp.eval(`(() => {
-      const btn = [...document.querySelectorAll('button')].find(b => /New session in demo-repo|新建会话|demo-repo/i.test(b.getAttribute('aria-label') || ''));
-      if (btn) { btn.click(); return 'clicked-aria'; }
-      const wsEl = [...document.querySelectorAll('button, [role="button"], span, div')].find(el => el.children.length === 0 && el.textContent?.trim() === 'demo-repo');
-      if (wsEl) { wsEl.click(); return 'clicked-text'; }
-      if (document.querySelector('textarea') && document.body.innerText.includes('demo-repo')) return 'already-open';
+    const openedSeeded = await waitFor(() => cdp.eval(`(() => {
+      if (document.querySelector('[data-worktree-flow-dock]')) return 'already-open';
+      const row = [...document.querySelectorAll('button, [role="button"], a, span, div')].find(el => el.children.length === 0 && /在独立工作树中更新 app\.js|未命名/.test(el.textContent?.trim() || ''));
+      if (row) { row.click(); return 'clicked-seeded'; }
       return null;
     })()`), 12_000);
-    if (!openedOrReady) {
-      const dbg = await cdp.eval(`({ url: location.href, title: document.title, text: document.body?.innerText?.slice(0, 400), buttons: [...document.querySelectorAll('button')].slice(0, 12).map(b => ({ t: b.textContent?.trim(), a: b.getAttribute('aria-label') })) })`);
-      console.error('DEBUG_PAGE:', JSON.stringify(dbg), 'CONSOLE_ERRORS:', cdp.consoleErrors);
+    if (!openedSeeded) {
+      const dbg = await cdp.eval(`(async () => ({
+        url: location.href,
+        status: await fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(seededSessionId)})).then(r => r.json()).catch(e => String(e)),
+        text: document.body?.innerText?.slice(0, 500),
+      }))()`);
+      console.error('DEBUG_PAGE:', JSON.stringify(dbg), 'CONSOLE_ERRORS:', cdp.consoleErrors, 'DSH_LOGS:', started.getLogs().slice(-1500));
     }
-    assert.ok(openedOrReady, 'Opened new session in demo-repo');
-    await sleep(1500);
+    assert.ok(openedSeeded, 'Opened seeded clean Chinese conversation');
+    await sleep(1000);
 
-    // Verify NO clunky header pill and NO yellow dock banner
+    // Verify NO clunky header pill, NO yellow dock banner, and NO error text in the conversation
     const cleanBlankCheck = await cdp.eval(`({
       hasOldHeaderPill: Boolean(document.querySelector('[data-worktree-flow-pill]')),
       hasOldDirtyNotice: Boolean(document.querySelector('[data-worktree-flow-dirty-notice]')),
+      hasErrorText: /处理失败|本轮运行失败|MISSING_CREDENTIAL/.test(document.body?.innerText || ''),
     })`);
     assert.equal(cleanBlankCheck.hasOldHeaderPill, false, 'Old clunky header pill must be gone');
     assert.equal(cleanBlankCheck.hasOldDirtyNotice, false, 'Old yellow dock banner must be gone');
-
-    // Focus the composer editor (textarea or contenteditable textbox) and submit a prompt to enter active composer view
-    const focused = await waitFor(() => cdp.eval(`(() => {
-      const el = document.querySelector('textarea, [role="textbox"], [contenteditable="true"]');
-      if (!el) return false;
-      el.focus();
-      return el.tagName;
-    })()`), 6000);
-    if (!focused) {
-      const dbg = await cdp.eval(`document.body?.innerText?.slice(0, 400)`);
-      console.error('NO_COMPOSER_FOUND:', dbg);
-    }
-    assert.ok(focused, 'Focused composer input');
-    await cdp.send('Input.insertText', { text: 'hello worktree' });
-    await sleep(300);
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    assert.equal(cleanBlankCheck.hasErrorText, false, 'Conversation background must be clean with no error text');
 
     // Wait for Codex-aligned composer footer dock below the composer card
     const dockSessionId = await waitFor(() => cdp.eval(`document.querySelector('[data-worktree-flow-dock]')?.getAttribute('data-worktree-flow-dock')`), 10_000);
@@ -363,10 +422,12 @@ async function main() {
     await cdp.eval(`document.querySelector('[data-worktree-flow-trigger]')?.click()`);
     const menuOpened = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-menu]'))`), 5000);
     assert.equal(menuOpened, true, 'Upward-opening worktree menu opened');
+    const menuHasHandoff = await cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-handoff]'))`);
+    assert.equal(menuHasHandoff, false, 'Handoff button must be removed from worktree menu');
     await sleep(500);
 
     if (SAVE_CAPTURES) {
-      await cdp.screenshot(path.join(CAPTURE_DIR, '01-composer-dock-and-menu.png'), { x: 240, y: 380, width: 820, height: 440 });
+      await cdp.screenshot(path.join(CAPTURE_DIR, '01-composer-dock-and-menu.png'), { x: 240, y: 380, width: 920, height: 440 });
       await captureFrame('menu_open');
     }
 
@@ -399,6 +460,8 @@ async function main() {
       return files.includes('app.js') && files.includes('draft notes.txt') ? files : null;
     })()`), 10_000);
     assert.ok(uncommittedLoaded, 'Working-tree diff tab shows modified & untracked files even with 0 commits ahead of main');
+    const changesHasHandoff = await cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-changes-handoff]'))`);
+    assert.equal(changesHasHandoff, false, 'Handoff button must be removed from Changes tab');
     console.log('UNCOMMITTED_FILES_0_AHEAD:', uncommittedLoaded);
     await sleep(600);
 
@@ -439,48 +502,29 @@ async function main() {
       await captureFrame('branch_compare');
     }
 
-    // Scenario C: Open Bring changes back (Handoff) modal -> verify main-dirty guard -> clean main -> merge & cleanup
-    await cdp.eval(`document.querySelector('[data-worktree-flow-changes-handoff]')?.click()`);
-    const modalOpen = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-handoff-modal]'))`), 5000);
-    assert.equal(modalOpen, true, 'Handoff modal opened');
-    await sleep(600);
-
-    const guardCheck = await cdp.eval(`({
-      mergeDisabled: Boolean(document.querySelector('[data-worktree-flow-merge-btn]')?.disabled),
-      cleanupDisabled: Boolean(document.querySelector('[data-worktree-flow-cleanup-btn]')?.disabled),
-    })`);
-    assert.equal(guardCheck.mergeDisabled, true, 'Merge blocked while local main checkout is dirty');
-    assert.equal(guardCheck.cleanupDisabled, true, 'Delete requires confirmation while worktree is dirty/ahead');
-
+    // Scenario C: Switch back to local main checkout via bottom menu, then switch back to worktree
+    await cdp.eval(`document.querySelector('[data-worktree-flow-trigger]')?.click()`);
+    const menuReopened = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-item="main"]'))`), 5000);
+    assert.equal(menuReopened, true, 'Worktree menu reopened with local checkout row');
+    await sleep(400);
     if (SAVE_CAPTURES) {
-      await cdp.screenshot(path.join(CAPTURE_DIR, '04-handoff-modal.png'), { x: 300, y: 60, width: 680, height: 700 });
-      await captureFrame('handoff_modal');
+      await captureFrame('menu_with_worktree');
     }
 
-    // Clean main untracked file & remove draft notes.txt so merge+cleanup can complete cleanly
-    fs.rmSync(path.join(repoDir, 'local-notes.txt'), { force: true });
-    fs.rmSync(path.join(wtPath, 'draft notes.txt'), { force: true });
-    // Close modal via Escape and reopen to refresh status
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await waitFor(() => cdp.eval(`!document.querySelector('[data-worktree-flow-handoff-modal]')`), 4000);
-    await sleep(300);
-    await cdp.eval(`document.querySelector('[data-worktree-flow-changes-handoff]')?.click()`);
-    const mergeEnabled = await waitFor(() => cdp.eval(`(() => {
-      const btn = document.querySelector('[data-worktree-flow-merge-btn]');
-      return btn && !btn.disabled;
-    })()`), 8000);
-    assert.equal(mergeEnabled, true, 'Merge enabled once main checkout and worktree are clean');
-
-    await cdp.eval(`document.querySelector('[data-worktree-flow-merge-btn]')?.click()`);
+    await cdp.eval(`document.querySelector('[data-worktree-flow-item="main"]')?.click()`);
     const backToLocal = await waitFor(() => cdp.eval(`fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(dockSessionId)})).then(r => r.json()).then(d => Boolean(d.current?.isMain))`), 10_000);
-    assert.equal(backToLocal, true, 'Returned to local main checkout after merge & cleanup');
-    assert.equal(fs.existsSync(wtPath), false, 'Worktree directory cleaned up');
-    assert.ok(fs.readFileSync(path.join(repoDir, 'app.js'), 'utf8').includes('version = 2'), 'Merged commit landed in main');
-    await sleep(600);
+    assert.equal(backToLocal, true, 'Switched back to local main checkout via menu');
+    await sleep(500);
+
+    await cdp.eval(`document.querySelector('[data-worktree-flow-trigger]')?.click()`);
+    const wtRowReady = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-item=' + ${JSON.stringify(wtBranch)} + ']'))`), 5000);
+    assert.equal(wtRowReady, true, 'Worktree row visible in menu after returning to local');
+    await cdp.eval(`document.querySelector('[data-worktree-flow-item=' + ${JSON.stringify(wtBranch)} + ']')?.click()`);
+    const backToWorktree = await waitFor(() => cdp.eval(`fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(dockSessionId)})).then(r => r.json()).then(d => Boolean(d.current && !d.current.isMain && d.current.branch === ${JSON.stringify(wtBranch)}))`), 10_000);
+    assert.equal(backToWorktree, true, 'Switched back to isolated worktree via menu');
+    await sleep(500);
 
     if (SAVE_CAPTURES) {
-      await captureFrame('merged_back_local');
       buildGif(gifFrames, path.join(CAPTURE_DIR, 'worktree-flow-codex-interaction.gif'), 0.7);
     }
 

@@ -416,7 +416,7 @@ export function buildUntrackedFileDiff(worktreeRoot, relPath) {
 
 export function defaultRunGit(cwd, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = execFile(
+    execFile(
       'git',
       ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
       {
@@ -442,9 +442,6 @@ export function defaultRunGit(cwd, args, options = {}) {
         }
       },
     );
-    if (options.input !== undefined && child.stdin) {
-      child.stdin.end(options.input);
-    }
   });
 }
 
@@ -676,208 +673,6 @@ export async function inspectWorkingTreeDiff(cwd, options = {}) {
     totals: { files: files.length, additions, deletions },
     truncated,
   };
-}
-
-export async function commitWorktreeChanges(worktreePath, message, options = {}) {
-  const runGit = options.runGit || defaultRunGit;
-  const trimmed = String(message || '').trim();
-  if (!trimmed) {
-    return { ok: false, code: 'empty-message', error: 'Commit message is required.' };
-  }
-  const st = await runGit(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-  const dirty = parseGitStatusPorcelainZ(st.stdout);
-  if (dirty.total === 0) {
-    return { ok: false, code: 'nothing-to-commit', error: 'No uncommitted changes to commit.' };
-  }
-  await runGit(worktreePath, ['add', '-A']);
-  await runGit(worktreePath, ['commit', '-m', trimmed]);
-  const head = await runGit(worktreePath, ['rev-parse', '--short', 'HEAD']);
-  return { ok: true, commit: head.stdout.trim() };
-}
-
-export async function mergeOrApplyWorktree({
-  mainRoot,
-  worktreePath,
-  worktreeBranch,
-  targetBranch,
-  mode = 'merge',
-  commitMessage,
-  options = {},
-}) {
-  const runGit = options.runGit || defaultRunGit;
-
-  if (typeof commitMessage === 'string' && commitMessage.trim()) {
-    const wtStatus = await runGit(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-    const wtDirty = parseGitStatusPorcelainZ(wtStatus.stdout);
-    if (wtDirty.total > 0) {
-      const committed = await commitWorktreeChanges(worktreePath, commitMessage, { runGit });
-      if (!committed.ok) return committed;
-    }
-  }
-
-  const mainStatus = await runGit(mainRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']);
-  const mainDirty = parseGitStatusPorcelainZ(mainStatus.stdout);
-  if (mainDirty.total > 0) {
-    return {
-      ok: false,
-      code: 'main-dirty',
-      mainDirty: { staged: mainDirty.staged, unstaged: mainDirty.unstaged, untracked: mainDirty.untracked, total: mainDirty.total },
-      error: `Main checkout has ${mainDirty.total} uncommitted/untracked file(s). Please commit or stash them first.`,
-    };
-  }
-
-  if (mode === 'apply') {
-    const baseRef = targetBranch || 'HEAD';
-    const baseMerge = await runGit(mainRoot, ['merge-base', baseRef, worktreeBranch || 'HEAD'], { allowedExitCodes: [0, 1] });
-    const baseCommit = baseMerge.exitCode === 0 && baseMerge.stdout.trim() ? baseMerge.stdout.trim() : baseRef;
-    const diffRes = await runGit(worktreePath, ['diff', '--binary', baseCommit]);
-    const patch = diffRes.stdout;
-    if (!patch.trim()) {
-      return { ok: false, code: 'nothing-to-apply', error: 'No diff to apply to main checkout.' };
-    }
-    const check = await runGit(mainRoot, ['apply', '--check', '--3way'], {
-      input: patch,
-      allowedExitCodes: [0, 1],
-    });
-    if (check.exitCode !== 0) {
-      const conflicts = extractApplyConflicts(check.stderr);
-      return {
-        ok: false,
-        code: 'apply-conflict',
-        conflicts,
-        error: check.stderr.trim() || 'Patch cannot be applied cleanly to main checkout.',
-      };
-    }
-    await runGit(mainRoot, ['apply', '--3way'], { input: patch });
-    return { ok: true, mode: 'apply' };
-  }
-
-  if (!worktreeBranch) {
-    return { ok: false, code: 'detached-head', error: 'Worktree is in detached HEAD state; cannot merge by branch name.' };
-  }
-
-  const wtAfter = await runGit(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
-  const wtDirtyAfter = parseGitStatusPorcelainZ(wtAfter.stdout);
-  if (wtDirtyAfter.total > 0) {
-    return {
-      ok: false,
-      code: 'worktree-dirty',
-      dirty: { staged: wtDirtyAfter.staged, unstaged: wtDirtyAfter.unstaged, untracked: wtDirtyAfter.untracked, total: wtDirtyAfter.total },
-      error: `Worktree still has ${wtDirtyAfter.total} uncommitted file(s). Commit them before merging.`,
-    };
-  }
-
-  if (targetBranch) {
-    const curBranchRes = await runGit(mainRoot, ['symbolic-ref', '--short', 'HEAD'], { allowedExitCodes: [0, 128] });
-    const curBranch = curBranchRes.exitCode === 0 ? curBranchRes.stdout.trim() : '';
-    if (curBranch !== targetBranch) {
-      await runGit(mainRoot, ['checkout', targetBranch]);
-    }
-  }
-
-  const mergeRes = await runGit(mainRoot, ['merge', '--no-edit', worktreeBranch], { allowedExitCodes: [0, 1] });
-  if (mergeRes.exitCode !== 0) {
-    const conflictRes = await runGit(mainRoot, ['diff', '--name-only', '--diff-filter=U'], { allowedExitCodes: [0, 1] });
-    const conflicts = conflictRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    await runGit(mainRoot, ['merge', '--abort'], { allowedExitCodes: [0, 128] });
-    return {
-      ok: false,
-      code: 'merge-conflict',
-      conflicts,
-      error: conflicts.length > 0
-        ? `Merge conflict in ${conflicts.length} file(s); merge was automatically aborted to keep main checkout clean.`
-        : (mergeRes.stderr.trim() || mergeRes.stdout.trim() || 'Merge failed and was aborted.'),
-    };
-  }
-
-  return { ok: true, mode: 'merge', mergedBranch: worktreeBranch };
-}
-
-function extractApplyConflicts(stderr) {
-  const files = new Set();
-  for (const line of String(stderr || '').split(/\r?\n/)) {
-    const m = line.match(/error:\s+(?:patch failed:\s+)?([^:\s][^:]+?):/);
-    if (m && m[1]) files.add(m[1].trim());
-  }
-  return Array.from(files);
-}
-
-export async function cleanupWorktree({
-  mainRoot,
-  mainBranch,
-  worktreePath,
-  branch,
-  force = false,
-  deleteBranch = false,
-  options = {},
-}) {
-  const runGit = options.runGit || defaultRunGit;
-  const platform = options.platform || process.platform;
-  const poolRelativeDir = options.poolDir || DEFAULT_WORKTREE_DIR;
-  const poolRoot = path.resolve(mainRoot, poolRelativeDir);
-
-  if (normalizeComparePath(mainRoot, platform) === normalizeComparePath(worktreePath, platform)) {
-    return { ok: false, code: 'cannot-remove-main', error: 'Cannot remove the main repository checkout.' };
-  }
-  if (!isPathWithin(poolRoot, worktreePath, platform)) {
-    return { ok: false, code: 'outside-pool', error: 'Refusing to remove a worktree outside the managed worktree pool.' };
-  }
-
-  let dirty = { staged: 0, unstaged: 0, untracked: 0, total: 0 };
-  let ahead = 0;
-
-  if (existsSync(worktreePath)) {
-    const st = await runGit(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], {
-      allowedExitCodes: [0, 128],
-    });
-    if (st.exitCode === 0) {
-      const parsed = parseGitStatusPorcelainZ(st.stdout);
-      dirty = { staged: parsed.staged, unstaged: parsed.unstaged, untracked: parsed.untracked, total: parsed.total };
-    }
-
-    if (mainBranch) {
-      const rev = await runGit(worktreePath, ['rev-list', '--left-right', '--count', `${mainBranch}...HEAD`], {
-        allowedExitCodes: [0, 128],
-      });
-      if (rev.exitCode === 0) ahead = parseAheadBehind(rev.stdout).ahead;
-    }
-  }
-
-  if (!force && (dirty.total > 0 || ahead > 0)) {
-    return {
-      ok: false,
-      code: 'confirm-required',
-      dirty,
-      ahead,
-      branch,
-      error: 'Worktree has uncommitted changes or unmerged commits; confirmation is required.',
-    };
-  }
-
-  const removeArgs = force ? ['worktree', 'remove', '--force', '--', worktreePath] : ['worktree', 'remove', '--', worktreePath];
-  try {
-    await runGit(mainRoot, removeArgs);
-  } catch (err) {
-    return {
-      ok: false,
-      code: 'remove-failed',
-      error: err?.message || 'Failed to remove worktree directory.',
-    };
-  }
-
-  let branchDeleted = false;
-  let branchDeleteError = null;
-  if (deleteBranch && branch && branch !== mainBranch) {
-    const delArgs = force ? ['branch', '-D', '--', branch] : ['branch', '-d', '--', branch];
-    const delRes = await runGit(mainRoot, delArgs, { allowedExitCodes: [0, 1] });
-    if (delRes.exitCode === 0) {
-      branchDeleted = true;
-    } else {
-      branchDeleteError = (delRes.stderr || delRes.stdout || 'Failed to delete branch.').trim();
-    }
-  }
-
-  return { ok: true, removedPath: worktreePath, branchDeleted, branchDeleteError };
 }
 
 // --- HTTP helpers & Cordis integration ---
@@ -1145,7 +940,7 @@ export function createActionHandler(ctx, options = {}) {
         }
 
         if (action === 'enter') {
-          const targetPath = typeof body.path === 'string' ? body.path : '';
+          const targetPath = typeof body.path === 'string' && body.path ? safeRealpath(body.path) : '';
           const targetName = typeof body.name === 'string' ? body.name : '';
           const target = repo.worktrees.find((w) =>
             (targetName && w.poolName === targetName) ||
@@ -1204,95 +999,6 @@ export function createActionHandler(ctx, options = {}) {
           if (typeof body.from === 'string' && body.from.trim()) reqObj.from = body.from.trim();
           const created = await worktrees.create(agent, reqObj, signal);
           return { ok: true, worktree: created };
-        }
-
-        if (action === 'commit') {
-          if (repo.current.isMain) {
-            return { ok: false, status: 400, code: 'main-checkout', error: 'Commit action is only for isolated worktrees.' };
-          }
-          const committed = await commitWorktreeChanges(repo.current.path, body.message, { runGit });
-          return committed.ok ? committed : { ...committed, status: 400 };
-        }
-
-        if (action === 'merge') {
-          if (repo.current.isMain) {
-            return { ok: false, status: 400, code: 'main-checkout', error: 'Already in main checkout.' };
-          }
-          const merged = await mergeOrApplyWorktree({
-            mainRoot: repo.mainRoot,
-            worktreePath: repo.current.path,
-            worktreeBranch: repo.current.branch,
-            targetBranch: typeof body.targetBranch === 'string' && body.targetBranch.trim() ? body.targetBranch.trim() : repo.mainBranch,
-            mode: body.mode === 'apply' ? 'apply' : 'merge',
-            commitMessage: typeof body.commitMessage === 'string' ? body.commitMessage : undefined,
-            options: { runGit },
-          });
-          if (!merged.ok) return { ...merged, status: 409 };
-
-          let cleanupResult = null;
-          if (body.cleanup === true) {
-            await workingDirectory.set(agent, repo.mainRoot, signal);
-            cleanupResult = await cleanupWorktree({
-              mainRoot: repo.mainRoot,
-              mainBranch: repo.mainBranch,
-              worktreePath: repo.current.path,
-              branch: repo.current.branch,
-              force: body.mode === 'apply' || Boolean(body.force),
-              deleteBranch: Boolean(body.deleteBranch),
-              options: { runGit, platform, poolDir },
-            });
-          } else {
-            await workingDirectory.set(agent, repo.mainRoot, signal);
-          }
-          return { ok: true, ...merged, cleanup: cleanupResult, path: repo.mainRoot };
-        }
-
-        if (action === 'cleanup') {
-          const targetPath = typeof body.worktreePath === 'string' && body.worktreePath
-            ? safeRealpath(body.worktreePath)
-            : repo.current.path;
-          const target = repo.worktrees.find((w) => normalizeComparePath(w.path, platform) === normalizeComparePath(targetPath, platform));
-          if (!target) return { ok: false, status: 404, code: 'worktree-not-found', error: 'Worktree not found.' };
-          if (target.isMain) return { ok: false, status: 400, code: 'cannot-remove-main', error: 'Cannot remove main checkout.' };
-
-          const otherRunning = target.linkedSessions.find((s) => s.id !== sessionId && s.running);
-          if (otherRunning) {
-            return {
-              ok: false,
-              status: 409,
-              code: 'other-session-running',
-              error: `Another session (${otherRunning.title}) is currently running in this worktree.`,
-            };
-          }
-
-          if (!body.force && (target.dirty.total > 0 || target.ahead > 0)) {
-            return {
-              ok: false,
-              status: 409,
-              code: 'confirm-required',
-              dirty: target.dirty,
-              ahead: target.ahead,
-              branch: target.branch,
-              error: 'Worktree has uncommitted changes or unmerged commits; confirmation is required.',
-            };
-          }
-
-          const wasCurrent = target.isCurrent;
-          if (wasCurrent) {
-            await workingDirectory.set(agent, repo.mainRoot, signal);
-          }
-
-          const cleaned = await cleanupWorktree({
-            mainRoot: repo.mainRoot,
-            mainBranch: repo.mainBranch,
-            worktreePath: target.path,
-            branch: target.branch,
-            force: Boolean(body.force),
-            deleteBranch: Boolean(body.deleteBranch),
-            options: { runGit, platform, poolDir },
-          });
-          if (!cleaned.ok) return { ...cleaned, status: 409 };
-          return { ok: true, ...cleaned, switchedToMain: wasCurrent, path: wasCurrent ? repo.mainRoot : repo.current.path };
         }
 
         return { ok: false, status: 400, code: 'unknown-action', error: `Unsupported action: ${String(action)}` };
