@@ -1,7 +1,7 @@
 // Host entry for dsh-plugin-worktree-flow.
-// Thin Codex-aligned worktree workflow layer built on top of @deepseek-ai/dsh-experimental-forge-bundle.
+// Codex-aligned Git worktree workflow & working-tree diff layer on top of DSH Forge.
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,15 +10,32 @@ export const name = 'worktree-flow';
 export const inject = [];
 export const SETTINGS_NAMESPACE = 'worktree-flow';
 export const API_STATUS_PATH = '/api/worktree-flow/status';
+export const API_DIFF_PATH = '/api/worktree-flow/diff';
 export const API_ACTION_PATH = '/api/worktree-flow/action';
 export const DEFAULT_WORKTREE_DIR = '.agents/worktrees';
 export const DEFAULT_SETTINGS = Object.freeze({
   defaultWorktree: true,
 });
 
+const EMPTY_TREE_HASH = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MAX_BODY_BYTES = 32 * 1024;
 const GIT_TIMEOUT_MS = 30_000;
-const GIT_MAX_BUFFER = 4 * 1024 * 1024;
+const GIT_MAX_BUFFER = 8 * 1024 * 1024;
+const MAX_UNTRACKED_FILE_BYTES = 256 * 1024;
+const MAX_UNTRACKED_FILES = 100;
+const BINARY_PROBE_BYTES = 8000;
+const DIFF_BASE_ARGS = Object.freeze([
+  '-c', 'core.quotePath=false',
+  'diff',
+  '--no-ext-diff',
+  '--no-textconv',
+  '--submodule=short',
+  '--ignore-submodules=dirty',
+  '--no-color',
+  '-M',
+  '--src-prefix=a/',
+  '--dst-prefix=b/',
+]);
 
 function isCompatibleSchemastery(z) {
   return Boolean(
@@ -113,7 +130,6 @@ export function relativeSubpath(rootPath, candidatePath, platform = process.plat
   if (root === candidate) return '';
   const sep = platform === 'win32' ? '\\' : '/';
   const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
-  // Preserve original casing from candidatePath where possible
   const rawTrimmed = candidatePath.trim().replace(/[\\/]+$/, '');
   const sliceLen = prefix.length;
   const rawRel = rawTrimmed.length >= sliceLen ? rawTrimmed.slice(sliceLen) : candidate.slice(sliceLen);
@@ -162,25 +178,29 @@ export function parseGitStatusPorcelainZ(stdout) {
   let staged = 0;
   let unstaged = 0;
   let untracked = 0;
+  const untrackedPaths = [];
   if (typeof stdout !== 'string' || !stdout) {
-    return { staged: 0, unstaged: 0, untracked: 0, total: 0 };
+    return { staged: 0, unstaged: 0, untracked: 0, total: 0, untrackedPaths };
   }
   const tokens = stdout.split('\0');
   for (let i = 0; i < tokens.length; i += 1) {
     const entry = tokens[i];
-    if (!entry || entry.length < 3) continue;
+    if (!entry || entry.length < 4) continue;
     const x = entry[0];
     const y = entry[1];
+    const filePath = entry.slice(3);
     if (x === '?' && y === '?') {
       untracked += 1;
+      if (filePath) untrackedPaths.push(filePath);
+    } else if (x === '!' && y === '!') {
+      continue;
     } else {
       if (x !== ' ' && x !== '?') staged += 1;
       if (y !== ' ' && y !== '?') unstaged += 1;
-      // Rename/copy entries carry an extra NUL-terminated original path token.
       if (x === 'R' || x === 'C' || y === 'R' || y === 'C') i += 1;
     }
   }
-  return { staged, unstaged, untracked, total: staged + unstaged + untracked };
+  return { staged, unstaged, untracked, total: staged + unstaged + untracked, untrackedPaths };
 }
 
 export function parseAheadBehind(stdout) {
@@ -191,6 +211,206 @@ export function parseAheadBehind(stdout) {
   return {
     behind: Number.isFinite(behind) && behind >= 0 ? behind : 0,
     ahead: Number.isFinite(ahead) && ahead >= 0 ? ahead : 0,
+  };
+}
+
+function parseDiffGitHeaderPaths(rest) {
+  // Handle quoted form: "a/..." "b/..."
+  if (rest.startsWith('"a/')) {
+    const m = rest.match(/^"a\/((?:[^"\\]|\\.)*)" "b\/((?:[^"\\]|\\.)*)"$/);
+    if (m) {
+      const unescape = (s) => s.replace(/\\(["\\])/g, '$1');
+      return { oldPath: unescape(m[1]), newPath: unescape(m[2]) };
+    }
+  }
+  // Exact symmetric check for unquoted `a/<P> b/<P>` — immune to ` b/` inside <P>
+  if (rest.startsWith('a/') && (rest.length - 1) % 2 === 0) {
+    const mid = (rest.length - 1) / 2;
+    if (rest[mid] === ' ' && rest.slice(mid + 1, mid + 3) === 'b/') {
+      const left = rest.slice(2, mid);
+      const right = rest.slice(mid + 3);
+      if (left === right) return { oldPath: left, newPath: right };
+    }
+  }
+  // Fallback for asymmetric headers (rename/copy headers below will override with exact paths)
+  const sepIdx = rest.lastIndexOf(' b/');
+  if (rest.startsWith('a/') && sepIdx !== -1) {
+    return { oldPath: rest.slice(2, sepIdx), newPath: rest.slice(sepIdx + 3) };
+  }
+  const parts = rest.split(' ');
+  return {
+    oldPath: (parts[0] || '').replace(/^a\//, ''),
+    newPath: (parts[parts.length - 1] || '').replace(/^b\//, ''),
+  };
+}
+
+export function parseUnifiedDiff(diffText) {
+  if (typeof diffText !== 'string' || !diffText.trim()) return [];
+  const lines = diffText.split(/\r?\n/);
+  const files = [];
+  let current = null;
+
+  const flush = () => {
+    if (!current) return;
+    while (current.patchLines.length > 0 && current.patchLines[current.patchLines.length - 1] === '') {
+      current.patchLines.pop();
+    }
+    files.push({
+      path: current.path,
+      oldPath: current.oldPath && current.oldPath !== current.path ? current.oldPath : null,
+      status: current.status,
+      binary: current.binary,
+      oversized: false,
+      symlink: false,
+      special: false,
+      additions: current.additions,
+      deletions: current.deletions,
+      patch: current.patchLines.join('\n'),
+    });
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      flush();
+      const rest = line.slice('diff --git '.length);
+      const { oldPath, newPath } = parseDiffGitHeaderPaths(rest);
+      current = {
+        path: newPath || oldPath,
+        oldPath: oldPath || null,
+        status: 'M',
+        binary: false,
+        additions: 0,
+        deletions: 0,
+        inHunk: false,
+        patchLines: [],
+      };
+      continue;
+    }
+    if (!current) continue;
+
+    if (!current.inHunk) {
+      if (line.startsWith('new file mode ')) {
+        current.status = 'A';
+      } else if (line.startsWith('deleted file mode ')) {
+        current.status = 'D';
+      } else if (line.startsWith('rename from ')) {
+        current.status = 'R';
+        current.oldPath = line.slice('rename from '.length);
+      } else if (line.startsWith('rename to ')) {
+        current.status = 'R';
+        current.path = line.slice('rename to '.length);
+      } else if (line.startsWith('copy from ')) {
+        current.status = 'C';
+        current.oldPath = line.slice('copy from '.length);
+      } else if (line.startsWith('copy to ')) {
+        current.status = 'C';
+        current.path = line.slice('copy to '.length);
+      } else if (line.startsWith('Binary files ') || line === 'GIT binary patch') {
+        current.binary = true;
+        const mNew = line.match(/^Binary files \/dev\/null and b\/(.+) differ$/);
+        const mDel = line.match(/^Binary files a\/(.+) and \/dev\/null differ$/);
+        if (mNew) current.path = mNew[1];
+        else if (mDel) { current.oldPath = mDel[1]; current.path = mDel[1]; }
+      } else if (line.startsWith('--- a/')) {
+        current.oldPath = line.slice('--- a/'.length).replace(/\t$/, '');
+      } else if (line.startsWith('+++ b/')) {
+        current.path = line.slice('+++ b/'.length).replace(/\t$/, '');
+      } else if (line.startsWith('@@ ')) {
+        current.inHunk = true;
+        current.patchLines.push(line);
+      }
+      continue;
+    }
+
+    current.patchLines.push(line);
+    if (line.startsWith('+') && !line.startsWith('+++ ')) {
+      current.additions += 1;
+    } else if (line.startsWith('-') && !line.startsWith('--- ')) {
+      current.deletions += 1;
+    }
+  }
+  flush();
+  return files;
+}
+
+export function buildUntrackedFileDiff(worktreeRoot, relPath) {
+  const fullPath = path.join(worktreeRoot, relPath);
+  const base = {
+    path: relPath,
+    oldPath: null,
+    status: 'U',
+    binary: false,
+    oversized: false,
+    symlink: false,
+    special: false,
+    additions: 0,
+    deletions: 0,
+    patch: '',
+  };
+  let stat;
+  try {
+    stat = lstatSync(fullPath);
+  } catch {
+    return base;
+  }
+  if (stat.isDirectory()) return null;
+  if (stat.isSymbolicLink()) {
+    let target = '';
+    try {
+      target = readlinkSync(fullPath, 'utf8');
+    } catch { /* ignore */ }
+    return {
+      ...base,
+      symlink: true,
+      additions: target ? 1 : 0,
+      patch: target ? `@@ -0,0 +1,1 @@\n+${target}` : '',
+    };
+  }
+  if (!stat.isFile()) {
+    return { ...base, special: true };
+  }
+  if (stat.size > MAX_UNTRACKED_FILE_BYTES) {
+    return { ...base, oversized: true };
+  }
+  let buf;
+  let fd;
+  try {
+    const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+    fd = openSync(fullPath, flags);
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) {
+      return { ...base, special: true };
+    }
+    if (fdStat.size > MAX_UNTRACKED_FILE_BYTES) {
+      return { ...base, oversized: true };
+    }
+    buf = readFileSync(fd);
+  } catch {
+    return { ...base, special: true };
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+  const probeLen = Math.min(buf.length, BINARY_PROBE_BYTES);
+  for (let i = 0; i < probeLen; i += 1) {
+    if (buf[i] === 0) return { ...base, binary: true };
+  }
+  if (buf.length === 0) {
+    return { ...base, patch: '@@ -0,0 +0,0 @@' };
+  }
+  const text = buf.toString('utf8');
+  const rawLines = text.split(/\r?\n/);
+  const endsWithNewline = text.endsWith('\n');
+  const contentLines = endsWithNewline ? rawLines.slice(0, -1) : rawLines;
+  const patchLines = [`@@ -0,0 +1,${contentLines.length} @@`];
+  for (const line of contentLines) patchLines.push(`+${line}`);
+  if (!endsWithNewline) patchLines.push('\\ No newline at end of file');
+  return {
+    ...base,
+    additions: contentLines.length,
+    patch: patchLines.join('\n'),
   };
 }
 
@@ -228,7 +448,7 @@ export function defaultRunGit(cwd, args, options = {}) {
   });
 }
 
-// --- Core Git workflow operations (testable without Cordis) ---
+// --- Core Git workflow & diff operations (testable without Cordis) ---
 
 export async function inspectRepositoryWorktrees(cwd, options = {}) {
   const runGit = options.runGit || defaultRunGit;
@@ -277,7 +497,10 @@ export async function inspectRepositoryWorktrees(cwd, options = {}) {
       const st = await runGit(resolvedPath, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], {
         allowedExitCodes: [0, 128],
       });
-      if (st.exitCode === 0) dirty = parseGitStatusPorcelainZ(st.stdout);
+      if (st.exitCode === 0) {
+        const parsed = parseGitStatusPorcelainZ(st.stdout);
+        dirty = { staged: parsed.staged, unstaged: parsed.unstaged, untracked: parsed.untracked, total: parsed.total };
+      }
 
       if (!isMain && mainBranch && entry.head) {
         const rev = await runGit(resolvedPath, ['rev-list', '--left-right', '--count', `${mainBranch}...HEAD`], {
@@ -340,6 +563,121 @@ export async function inspectRepositoryWorktrees(cwd, options = {}) {
   };
 }
 
+export async function inspectWorkingTreeDiff(cwd, options = {}) {
+  const runGit = options.runGit || defaultRunGit;
+  const platform = options.platform || process.platform;
+  const poolDir = options.poolDir || DEFAULT_WORKTREE_DIR;
+  const requestedScope = options.scope;
+  const scope = ['uncommitted', 'unstaged', 'staged', 'branch'].includes(requestedScope)
+    ? requestedScope
+    : 'uncommitted';
+
+  const repo = await inspectRepositoryWorktrees(cwd, { runGit, platform, poolDir });
+  if (!repo.isGit) {
+    return { isGit: false, reason: repo.reason || 'not-git' };
+  }
+
+  const worktreeRoot = repo.current.path;
+  const headCheck = await runGit(worktreeRoot, ['rev-parse', '--verify', '--quiet', 'HEAD'], { allowedExitCodes: [0, 1] });
+  const hasHead = headCheck.exitCode === 0 && Boolean(headCheck.stdout.trim());
+  const headBase = hasHead ? 'HEAD' : EMPTY_TREE_HASH;
+
+  const stRes = await runGit(worktreeRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], {
+    allowedExitCodes: [0, 128],
+  });
+  const parsedStatus = stRes.exitCode === 0
+    ? parseGitStatusPorcelainZ(stRes.stdout)
+    : { staged: 0, unstaged: 0, untracked: 0, total: 0, untrackedPaths: [] };
+  const workingTree = {
+    staged: parsedStatus.staged,
+    unstaged: parsedStatus.unstaged,
+    untracked: parsedStatus.untracked,
+    total: parsedStatus.total,
+  };
+
+  let mergeBase = null;
+  const baseBranch = repo.mainBranch;
+  if (!repo.current.isMain && baseBranch && hasHead) {
+    const mb = await runGit(worktreeRoot, ['merge-base', baseBranch, 'HEAD'], { allowedExitCodes: [0, 1] });
+    if (mb.exitCode === 0 && mb.stdout.trim()) mergeBase = mb.stdout.trim();
+  }
+  const branchCompare = {
+    baseBranch,
+    mergeBase,
+    ahead: repo.current.ahead || 0,
+    behind: repo.current.behind || 0,
+    available: Boolean(!repo.current.isMain && baseBranch && mergeBase),
+  };
+
+  let files = [];
+  let commits = [];
+  let truncated = false;
+
+  if (scope === 'uncommitted') {
+    const diffRes = await runGit(worktreeRoot, [...DIFF_BASE_ARGS, headBase]);
+    files = parseUnifiedDiff(diffRes.stdout);
+    const untrackedList = parsedStatus.untrackedPaths.slice(0, MAX_UNTRACKED_FILES);
+    if (parsedStatus.untrackedPaths.length > MAX_UNTRACKED_FILES) truncated = true;
+    for (const relPath of untrackedList) {
+      const entry = buildUntrackedFileDiff(worktreeRoot, relPath);
+      if (entry) files.push(entry);
+    }
+  } else if (scope === 'unstaged') {
+    const diffRes = await runGit(worktreeRoot, [...DIFF_BASE_ARGS]);
+    files = parseUnifiedDiff(diffRes.stdout);
+    const untrackedList = parsedStatus.untrackedPaths.slice(0, MAX_UNTRACKED_FILES);
+    if (parsedStatus.untrackedPaths.length > MAX_UNTRACKED_FILES) truncated = true;
+    for (const relPath of untrackedList) {
+      const entry = buildUntrackedFileDiff(worktreeRoot, relPath);
+      if (entry) files.push(entry);
+    }
+  } else if (scope === 'staged') {
+    const diffRes = await runGit(worktreeRoot, [...DIFF_BASE_ARGS, '--cached', headBase]);
+    files = parseUnifiedDiff(diffRes.stdout);
+  } else if (scope === 'branch') {
+    if (branchCompare.available && mergeBase) {
+      const diffRes = await runGit(worktreeRoot, [...DIFF_BASE_ARGS, `${mergeBase}..HEAD`]);
+      files = parseUnifiedDiff(diffRes.stdout);
+      const logRes = await runGit(worktreeRoot, ['log', '--format=%H%x00%h%x00%s%x00%ar', '-n', '50', `${mergeBase}..HEAD`], {
+        allowedExitCodes: [0, 128],
+      });
+      if (logRes.exitCode === 0 && logRes.stdout.trim()) {
+        commits = logRes.stdout
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => {
+            const [hash, shortHash, subject, relativeDate] = line.split('\0');
+            return { hash, shortHash, subject, relativeDate };
+          });
+      }
+    }
+  }
+
+  let additions = 0;
+  let deletions = 0;
+  for (const f of files) {
+    additions += f.additions || 0;
+    deletions += f.deletions || 0;
+  }
+
+  return {
+    isGit: true,
+    scope,
+    worktreePath: worktreeRoot,
+    branch: repo.current.branch,
+    head: repo.current.head,
+    detached: repo.current.detached,
+    isMain: repo.current.isMain,
+    mainBranch: repo.mainBranch,
+    workingTree,
+    branchCompare,
+    files,
+    commits,
+    totals: { files: files.length, additions, deletions },
+    truncated,
+  };
+}
+
 export async function commitWorktreeChanges(worktreePath, message, options = {}) {
   const runGit = options.runGit || defaultRunGit;
   const trimmed = String(message || '').trim();
@@ -368,7 +706,6 @@ export async function mergeOrApplyWorktree({
 }) {
   const runGit = options.runGit || defaultRunGit;
 
-  // 1. Optional commit in worktree first if requested
   if (typeof commitMessage === 'string' && commitMessage.trim()) {
     const wtStatus = await runGit(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
     const wtDirty = parseGitStatusPorcelainZ(wtStatus.stdout);
@@ -378,14 +715,13 @@ export async function mergeOrApplyWorktree({
     }
   }
 
-  // 2. Check main checkout is completely clean before touching it
   const mainStatus = await runGit(mainRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none']);
   const mainDirty = parseGitStatusPorcelainZ(mainStatus.stdout);
   if (mainDirty.total > 0) {
     return {
       ok: false,
       code: 'main-dirty',
-      mainDirty,
+      mainDirty: { staged: mainDirty.staged, unstaged: mainDirty.unstaged, untracked: mainDirty.untracked, total: mainDirty.total },
       error: `Main checkout has ${mainDirty.total} uncommitted/untracked file(s). Please commit or stash them first.`,
     };
   }
@@ -394,7 +730,6 @@ export async function mergeOrApplyWorktree({
     const baseRef = targetBranch || 'HEAD';
     const baseMerge = await runGit(mainRoot, ['merge-base', baseRef, worktreeBranch || 'HEAD'], { allowedExitCodes: [0, 1] });
     const baseCommit = baseMerge.exitCode === 0 && baseMerge.stdout.trim() ? baseMerge.stdout.trim() : baseRef;
-    // Include committed changes relative to merge-base; if worktree also has uncommitted changes, include them via diff against baseCommit
     const diffRes = await runGit(worktreePath, ['diff', '--binary', baseCommit]);
     const patch = diffRes.stdout;
     if (!patch.trim()) {
@@ -417,19 +752,17 @@ export async function mergeOrApplyWorktree({
     return { ok: true, mode: 'apply' };
   }
 
-  // Default mode: 'merge'
   if (!worktreeBranch) {
     return { ok: false, code: 'detached-head', error: 'Worktree is in detached HEAD state; cannot merge by branch name.' };
   }
 
-  // Ensure worktree has no uncommitted files that would be left behind unintentionally
   const wtAfter = await runGit(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
   const wtDirtyAfter = parseGitStatusPorcelainZ(wtAfter.stdout);
   if (wtDirtyAfter.total > 0) {
     return {
       ok: false,
       code: 'worktree-dirty',
-      dirty: wtDirtyAfter,
+      dirty: { staged: wtDirtyAfter.staged, unstaged: wtDirtyAfter.unstaged, untracked: wtDirtyAfter.untracked, total: wtDirtyAfter.total },
       error: `Worktree still has ${wtDirtyAfter.total} uncommitted file(s). Commit them before merging.`,
     };
   }
@@ -497,7 +830,10 @@ export async function cleanupWorktree({
     const st = await runGit(worktreePath, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'], {
       allowedExitCodes: [0, 128],
     });
-    if (st.exitCode === 0) dirty = parseGitStatusPorcelainZ(st.stdout);
+    if (st.exitCode === 0) {
+      const parsed = parseGitStatusPorcelainZ(st.stdout);
+      dirty = { staged: parsed.staged, unstaged: parsed.unstaged, untracked: parsed.untracked, total: parsed.total };
+    }
 
     if (mainBranch) {
       const rev = await runGit(worktreePath, ['rev-list', '--left-right', '--count', `${mainBranch}...HEAD`], {
@@ -548,55 +884,59 @@ export async function cleanupWorktree({
 
 function getService(ctx, serviceName) {
   if (typeof ctx?.get === 'function') {
-    try {
-      const svc = ctx.get(serviceName);
-      if (svc !== undefined) return svc;
-    } catch { /* fall through */ }
+    const svc = ctx.get(serviceName);
+    if (svc !== undefined) return svc;
   }
   return ctx?.[serviceName];
 }
 
 function sendJson(res, status, data) {
-  const body = JSON.stringify(data);
+  const payload = JSON.stringify(data);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(body);
+  res.end(payload);
 }
 
 async function readJsonBody(req) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > MAX_BODY_BYTES) throw Object.assign(new Error('payload-too-large'), { status: 413 });
-    chunks.push(buf);
+    total += chunk.length;
+    if (total > MAX_BODY_BYTES) {
+      const err = new Error('request-too-large');
+      err.status = 413;
+      throw err;
+    }
+    chunks.push(chunk);
   }
-  try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid-json');
-    return parsed;
-  } catch {
-    throw Object.assign(new Error('invalid-json'), { status: 400 });
-  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (!text.trim()) return {};
+  return JSON.parse(text);
 }
 
 async function resolveSessionCwd(ctx, sessionId) {
   const sessions = getService(ctx, 'sessions');
+  const agents = getService(ctx, 'agents');
   const workingDirectory = getService(ctx, 'workingDirectory');
   const live = sessions?.get?.(sessionId);
+  const agent = agents?.get?.(sessionId);
+  const running = agent?.status === 'running';
   if (live) {
     const cwd = workingDirectory?.get?.(live) ?? live.header?.cwd ?? null;
-    if (cwd) return { cwd, live };
+    if (cwd) return { cwd, session: live, running };
+  }
+  if (agent?.session) {
+    const cwd = workingDirectory?.get?.(agent.session) ?? agent.session.header?.cwd ?? null;
+    if (cwd) return { cwd, session: agent.session, running };
   }
   const query = getService(ctx, 'sessionQuery');
   if (query?.listSessions) {
     try {
       const list = await query.listSessions();
       const hit = list.find((r) => r?.header?.id === sessionId);
-      if (hit?.header?.cwd) return { cwd: hit.header.cwd, live: null };
+      if (hit?.header?.cwd) return { cwd: hit.header.cwd, session: null, running };
     } catch { /* ignore */ }
   }
-  return { cwd: null, live: null };
+  return { cwd: null, session: null, running };
 }
 
 async function collectActiveSessionSummaries(ctx) {
@@ -647,7 +987,10 @@ async function collectActiveSessionSummaries(ctx) {
 
 async function runWithAgentMaintenance(ctx, sessionId, work) {
   const agents = getService(ctx, 'agents');
-  const agent = agents?.get?.(sessionId);
+  let agent = agents?.get?.(sessionId);
+  if (!agent && typeof agents?.resume === 'function') {
+    agent = await agents.resume(sessionId);
+  }
   if (!agent) {
     return { ok: false, status: 409, code: 'session-not-loaded', error: 'Session is not active in memory. Open the session and try again.' };
   }
@@ -672,43 +1015,72 @@ async function runWithAgentMaintenance(ctx, sessionId, work) {
 }
 
 export function createStatusHandler(ctx, options = {}) {
+  const runGit = options.runGit || defaultRunGit;
+  const platform = options.platform || process.platform;
+  const poolDir = options.poolDir || DEFAULT_WORKTREE_DIR;
+
   return async (req, res, peer) => {
     if (req?.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
     if (peer?.principal?.kind !== 'owner') return sendJson(res, 403, { ok: false, error: 'forbidden' });
 
-    const url = new URL(req.url || API_STATUS_PATH, 'http://localhost');
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
     const sessionId = url.searchParams.get('sessionId') || '';
     if (!sessionId) return sendJson(res, 400, { ok: false, error: 'missing-session-id' });
 
     try {
-      const { cwd } = await resolveSessionCwd(ctx, sessionId);
-      if (!cwd) return sendJson(res, 200, { ok: true, isGit: false, reason: 'no-cwd' });
-
-      const activeSessions = await collectActiveSessionSummaries(ctx);
-      const agents = getService(ctx, 'agents');
-      const agent = agents?.get?.(sessionId);
-      const repo = await inspectRepositoryWorktrees(cwd, {
-        runGit: options.runGit,
-        platform: options.platform,
-        poolDir: options.poolDir || DEFAULT_WORKTREE_DIR,
-        sessions: activeSessions,
-      });
-
-      if (!repo.isGit) {
-        return sendJson(res, 200, { ok: true, isGit: false, reason: repo.reason });
+      const resolved = await resolveSessionCwd(ctx, sessionId);
+      const cwd = resolved.cwd || url.searchParams.get('cwd') || '';
+      if (!cwd) {
+        return sendJson(res, 200, { ok: true, sessionId, isGit: false, reason: 'no-cwd', running: resolved.running });
       }
-
+      const activeSessions = await collectActiveSessionSummaries(ctx);
+      const repo = await inspectRepositoryWorktrees(cwd, { runGit, platform, poolDir, sessions: activeSessions });
+      const worktreesSvc = getService(ctx, 'worktrees');
+      let forgeRequested = false;
+      if (resolved.session && typeof worktreesSvc?.sessionState === 'function') {
+        try {
+          const state = worktreesSvc.sessionState(resolved.session);
+          forgeRequested = Boolean(state?.request);
+        } catch { /* ignore */ }
+      }
       return sendJson(res, 200, {
         ok: true,
+        sessionId,
+        running: resolved.running,
+        forgeRequested,
+        hasWorktreeService: Boolean(worktreesSvc),
         ...repo,
-        session: {
-          id: sessionId,
-          cwd,
-          running: agent?.status === 'running',
-        },
       });
     } catch (err) {
       return sendJson(res, 500, { ok: false, error: err?.message || 'status-failed' });
+    }
+  };
+}
+
+export function createDiffHandler(ctx, options = {}) {
+  const runGit = options.runGit || defaultRunGit;
+  const platform = options.platform || process.platform;
+  const poolDir = options.poolDir || DEFAULT_WORKTREE_DIR;
+
+  return async (req, res, peer) => {
+    if (req?.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'method-not-allowed' });
+    if (peer?.principal?.kind !== 'owner') return sendJson(res, 403, { ok: false, error: 'forbidden' });
+
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const sessionId = url.searchParams.get('sessionId') || '';
+    const scope = url.searchParams.get('scope') || 'uncommitted';
+    if (!sessionId) return sendJson(res, 400, { ok: false, error: 'missing-session-id' });
+
+    try {
+      const resolved = await resolveSessionCwd(ctx, sessionId);
+      const cwd = resolved.cwd || url.searchParams.get('cwd') || '';
+      if (!cwd) {
+        return sendJson(res, 200, { ok: true, sessionId, isGit: false, reason: 'no-cwd' });
+      }
+      const diff = await inspectWorkingTreeDiff(cwd, { runGit, platform, poolDir, scope });
+      return sendJson(res, 200, { ok: true, sessionId, ...diff });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: err?.message || 'diff-failed' });
     }
   };
 }
@@ -794,7 +1166,6 @@ export function createActionHandler(ctx, options = {}) {
           }
           if (target.inPool && target.poolName && typeof worktrees?.enter === 'function') {
             try {
-              // Ensure we enter from mainRoot if currently in another worktree
               if (!repo.current.isMain) {
                 await workingDirectory.set(agent, repo.mainRoot, signal);
               }
@@ -825,7 +1196,6 @@ export function createActionHandler(ctx, options = {}) {
           if (typeof worktrees?.create !== 'function') {
             return { ok: false, status: 503, code: 'worktrees-unavailable', error: 'Worktree service is not available.' };
           }
-          // Create from main checkout if currently inside another worktree so pool resolves cleanly
           if (!repo.current.isMain) {
             await workingDirectory.set(agent, repo.mainRoot, signal);
           }
@@ -895,7 +1265,6 @@ export function createActionHandler(ctx, options = {}) {
             };
           }
 
-          // Dry-check confirmation requirement before moving cwd
           if (!body.force && (target.dirty.total > 0 || target.ahead > 0)) {
             return {
               ok: false,
@@ -958,6 +1327,15 @@ export function apply(ctx, _config = {}, options = {}) {
         handler: createStatusHandler(ctx, options),
       }),
       `worktree-flow: GET ${API_STATUS_PATH}`,
+    );
+    child.effect(
+      () => child.webServer.register({
+        kind: 'exact',
+        auth: 'required',
+        path: API_DIFF_PATH,
+        handler: createDiffHandler(ctx, options),
+      }),
+      `worktree-flow: GET ${API_DIFF_PATH}`,
     );
     child.effect(
       () => child.webServer.register({

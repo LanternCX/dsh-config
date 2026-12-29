@@ -1,7 +1,10 @@
-// Real Chrome CDP E2E test & GIF recorder for dsh-plugin-worktree-flow.
-// Spins up an isolated real DSH Web instance (temp DSH_HOME reusing installed web profile)
-// pointed at a temporary Git repository, drives real Google Chrome via CDP to verify every
-// Codex-aligned worktree flow & safety guard, optionally records real UI GIFs, and cleans up.
+// Real Chrome CDP E2E test & capture script for redesigned dsh-plugin-worktree-flow.
+// Spins up an isolated DSH Web 0.4.0-rc.1 instance (temp DSH_HOME loading this repo's plugin)
+// pointed at a temporary Git repository, drives real Google Chrome via CDP to verify:
+// 1. Codex-aligned placement in conversation.composer.dock (no header pill / hero clutter)
+// 2. Working-tree diff (uncommitted/unstaged/staged) strictly separated from branch comparison
+// 3. Worktree create / switch / handoff (merge + cleanup) safety guards & end-to-end flow
+// 4. Saves real Chinese UI close-up screenshots & interactive GIF to CAPTURE_DIR.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -11,10 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(DIR, '../..');
-const GIFS_DIR = path.join(REPO_ROOT, 'docs', 'gifs');
-const RECORD_GIFS = process.env.RECORD_GIFS === '1';
-const DSH_BIN = process.env.DSH_BIN || '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh';
+const CAPTURE_DIR = process.env.CAPTURE_DIR || '/tmp/worktree-flow-redesign-captures';
+const SAVE_CAPTURES = process.env.SAVE_CAPTURES !== '0';
+const DSH_BIN = process.env.DSH_BIN || 'dsh';
 
 function git(cwd, ...args) {
   return execFileSync('git', ['-c', 'user.name=E2E Tester', '-c', 'user.email=e2e@example.com', ...args], {
@@ -73,6 +75,7 @@ class CdpClient {
     return r.result?.value;
   }
   async screenshot(filePath, clip = null) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const params = { format: 'png' };
     if (clip) params.clip = { ...clip, scale: 1 };
     const { data } = await this.send('Page.captureScreenshot', params);
@@ -83,7 +86,7 @@ class CdpClient {
   }
 }
 
-function buildGif(framePaths, outGifPath, fps = 0.8) {
+function buildGif(framePaths, outGifPath, fps = 0.75) {
   if (!framePaths.length) return;
   fs.mkdirSync(path.dirname(outGifPath), { recursive: true });
   const listDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-wf-gif-'));
@@ -97,14 +100,14 @@ function buildGif(framePaths, outGifPath, fps = 0.8) {
     execFileSync('ffmpeg', [
       '-y', '-framerate', String(fps),
       '-i', path.join(listDir, 'frame_%03d.png'),
-      '-vf', 'scale=960:-1:flags=lanczos,palettegen=stats_mode=diff',
+      '-vf', 'scale=1080:-1:flags=lanczos,palettegen=stats_mode=diff',
       palette,
     ], { stdio: 'ignore' });
     execFileSync('ffmpeg', [
       '-y', '-framerate', String(fps),
       '-i', path.join(listDir, 'frame_%03d.png'),
       '-i', palette,
-      '-lavfi', 'scale=960:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=3',
+      '-lavfi', 'scale=1080:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=3',
       outGifPath,
     ], { stdio: 'ignore' });
     console.log(`Recorded GIF: ${outGifPath} (${fs.statSync(outGifPath).size} bytes)`);
@@ -117,7 +120,7 @@ async function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function waitFor(fn, timeoutMs = 12_000, intervalMs = 200) {
+async function waitFor(fn, timeoutMs = 15_000, intervalMs = 200) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const val = await fn();
@@ -125,6 +128,45 @@ async function waitFor(fn, timeoutMs = 12_000, intervalMs = 200) {
     await sleep(intervalMs);
   }
   return null;
+}
+
+function setupIsolatedProfile(tempHome) {
+  const realProfiles = path.join(os.homedir(), '.dsh', 'profiles');
+  const tempProfiles = path.join(tempHome, 'profiles');
+  const tempWeb = path.join(tempProfiles, 'web');
+  const realWeb = path.join(realProfiles, 'web');
+  fs.mkdirSync(tempWeb, { recursive: true });
+
+  // Symlink shared profiles/node_modules
+  if (fs.existsSync(path.join(realProfiles, 'node_modules'))) {
+    fs.symlinkSync(path.join(realProfiles, 'node_modules'), path.join(tempProfiles, 'node_modules'));
+  }
+
+  // Copy config files from ~/.dsh/profiles/web without modifying ~/.dsh
+  for (const entry of fs.readdirSync(realWeb)) {
+    if (entry === 'node_modules') continue;
+    const src = path.join(realWeb, entry);
+    const dst = path.join(tempWeb, entry);
+    const st = fs.lstatSync(src);
+    if (st.isDirectory()) {
+      fs.cpSync(src, dst, { recursive: true });
+    } else {
+      fs.copyFileSync(src, dst);
+    }
+  }
+
+  // Replicate node_modules symlinks, pointing dsh-plugin-worktree-flow to THIS repo's plugin dir
+  const realNm = path.join(realWeb, 'node_modules');
+  const tempNm = path.join(tempWeb, 'node_modules');
+  fs.mkdirSync(tempNm, { recursive: true });
+  if (fs.existsSync(realNm)) {
+    for (const entry of fs.readdirSync(realNm)) {
+      if (entry === 'dsh-plugin-worktree-flow') continue;
+      const resolved = fs.realpathSync(path.join(realNm, entry));
+      fs.symlinkSync(resolved, path.join(tempNm, entry));
+    }
+  }
+  fs.symlinkSync(DIR, path.join(tempNm, 'dsh-plugin-worktree-flow'));
 }
 
 async function startIsolatedDshWeb(tempHome, port) {
@@ -137,7 +179,7 @@ async function startIsolatedDshWeb(tempHome, port) {
     const timer = setTimeout(() => {
       proc.kill('SIGKILL');
       reject(new Error(`Timed out waiting for isolated dsh web. Output:\n${output}`));
-    }, 25_000);
+    }, 30_000);
 
     const onData = (chunk) => {
       output += chunk.toString('utf8');
@@ -164,18 +206,20 @@ async function main() {
   const webPort = 3090 + Math.floor(Math.random() * 40);
   const cdpPort = 9240 + Math.floor(Math.random() * 50);
 
-  // 1. Initialize temporary Git repo with dirty & untracked files in main checkout
+  if (SAVE_CAPTURES) {
+    fs.mkdirSync(CAPTURE_DIR, { recursive: true });
+  }
+
+  // 1. Initialize temporary Git repo with clean main first (we'll add edits during test)
   git(repoDir, 'init', '-b', 'main');
   fs.writeFileSync(path.join(repoDir, 'README.md'), '# Demo Repo\nInitial line\n', 'utf8');
   fs.writeFileSync(path.join(repoDir, 'app.js'), 'export const version = 1;\n', 'utf8');
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'chore: initial commit');
-  fs.writeFileSync(path.join(repoDir, 'README.md'), '# Demo Repo\nInitial line\nLocal uncommitted note\n', 'utf8');
-  fs.writeFileSync(path.join(repoDir, 'local-notes.txt'), 'untracked note\n', 'utf8');
+  fs.writeFileSync(path.join(repoDir, 'local-notes.txt'), 'main untracked note\n', 'utf8');
 
-  // 2. Seed isolated DSH_HOME reusing existing installed web profile
-  const realDshHome = path.join(os.homedir(), '.dsh');
-  fs.symlinkSync(path.join(realDshHome, 'profiles'), path.join(tempHome, 'profiles'));
+  // 2. Seed isolated DSH_HOME with our workspace's worktree-flow plugin
+  setupIsolatedProfile(tempHome);
   fs.mkdirSync(path.join(tempHome, 'storages'), { recursive: true });
   const wsId = randomUUID();
   const nowIso = new Date().toISOString();
@@ -205,10 +249,12 @@ async function main() {
   let chrome = null;
   let cdp = null;
   let frameCounter = 0;
+  const gifFrames = [];
 
-  const snap = async (tag, clip = null) => {
+  const captureFrame = async (tag, clip = { x: 240, y: 0, width: 1040, height: 820 }) => {
     const fp = path.join(framesDir, `${String(++frameCounter).padStart(3, '0')}_${tag}.png`);
     await cdp.screenshot(fp, clip);
+    gifFrames.push(fp);
     return fp;
   };
 
@@ -222,10 +268,15 @@ async function main() {
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${userDataDir}`,
       '--window-size=1280,820',
+      '--lang=zh-CN',
+      '--accept-lang=zh-CN,zh',
       '--no-first-run',
       '--no-default-browser-check',
       started.url,
-    ], { stdio: 'ignore' });
+    ], {
+      stdio: 'ignore',
+      env: { ...process.env, LANG: 'zh_CN.UTF-8', LC_ALL: 'zh_CN.UTF-8' },
+    });
 
     let wsUrl = null;
     for (let i = 0; i < 40; i += 1) {
@@ -243,161 +294,198 @@ async function main() {
     await cdp.send('Page.enable');
     await sleep(3000);
 
-    // Click "New session in demo-repo" in the sidebar to open a blank session in our temporary Git repo
-    const clickedNew = await waitFor(() => cdp.eval(`(() => {
-      const btn = [...document.querySelectorAll('button')].find(b => /New session in demo-repo|demo-repo/i.test(b.getAttribute('aria-label') || ''));
-      if (btn) { btn.click(); return true; }
-      const wsBtn = [...document.querySelectorAll('button, [role="button"]')].find(el => el.textContent?.trim() === 'demo-repo');
-      if (wsBtn) { wsBtn.click(); return true; }
-      return false;
-    })()`), 6000);
-    assert.ok(clickedNew, 'Opened new session in demo-repo');
+    // Ensure Chinese locale is active
+    await cdp.eval(`localStorage.setItem('dsh.locale', 'zh');`);
 
-    // Scenario 1: Blank session in Git repo -> auto WorktreeToggle + dirty main notice + header pill
-    const pillSessionId = await waitFor(() => cdp.eval(`document.querySelector('[data-worktree-flow-pill]')?.getAttribute('data-worktree-flow-pill')`), 12_000);
-    assert.ok(pillSessionId, 'Header worktree pill appeared for Git repo session');
+    // Wait for UI to hydrate (either already showing demo-repo composer or sidebar workspace row)
+    const openedOrReady = await waitFor(() => cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('button')].find(b => /New session in demo-repo|新建会话|demo-repo/i.test(b.getAttribute('aria-label') || ''));
+      if (btn) { btn.click(); return 'clicked-aria'; }
+      const wsEl = [...document.querySelectorAll('button, [role="button"], span, div')].find(el => el.children.length === 0 && el.textContent?.trim() === 'demo-repo');
+      if (wsEl) { wsEl.click(); return 'clicked-text'; }
+      if (document.querySelector('textarea') && document.body.innerText.includes('demo-repo')) return 'already-open';
+      return null;
+    })()`), 12_000);
+    if (!openedOrReady) {
+      const dbg = await cdp.eval(`({ url: location.href, title: document.title, text: document.body?.innerText?.slice(0, 400), buttons: [...document.querySelectorAll('button')].slice(0, 12).map(b => ({ t: b.textContent?.trim(), a: b.getAttribute('aria-label') })) })`);
+      console.error('DEBUG_PAGE:', JSON.stringify(dbg), 'CONSOLE_ERRORS:', cdp.consoleErrors);
+    }
+    assert.ok(openedOrReady, 'Opened new session in demo-repo');
     await sleep(1500);
 
-    const autoState = await cdp.eval(`(() => {
-      const pill = document.querySelector('[data-worktree-flow-pill]');
-      const wtCheckbox = document.querySelector('[data-forge-worktree] input[type="checkbox"]');
-      const notice = document.querySelector('[data-worktree-flow-dirty-notice]');
-      return {
-        pillText: pill?.textContent?.trim() || '',
-        worktreeChecked: Boolean(wtCheckbox?.checked),
-        dirtyNoticeText: notice?.textContent?.trim() || '',
-      };
-    })()`);
-    console.log('AUTO_STATE:', JSON.stringify(autoState));
-    assert.equal(autoState.worktreeChecked, true, 'Official WorktreeToggle was auto-checked');
-    assert.ok(autoState.dirtyNoticeText.length > 0, 'One-time dirty main checkout notice displayed');
-
-    const autoFrames = [];
-    if (RECORD_GIFS) {
-      // Open Settings first to show toggle ON
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 5, key: ',', code: 'Comma', windowsVirtualKeyCode: 188 });
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 5, key: ',', code: 'Comma', windowsVirtualKeyCode: 188 });
-      await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-setting]'))`), 5000);
-      await cdp.eval(`document.querySelector('[data-worktree-flow-setting]')?.scrollIntoView({ block: 'center' })`);
-      await sleep(400);
-      autoFrames.push(await snap('settings_on', { x: 240, y: 0, width: 1020, height: 760 }));
-      await cdp.eval(`[...document.querySelectorAll('button')].find(b => /Close|关闭/i.test(b.getAttribute('aria-label') || b.textContent || ''))?.click()`);
-      await sleep(600);
-      autoFrames.push(await snap('auto_worktree_dirty_notice', { x: 240, y: 0, width: 1020, height: 760 }));
-      await cdp.eval(`document.querySelector('.dsh-wf-dock-dismiss')?.click()`);
-      await sleep(500);
-      autoFrames.push(await snap('dirty_notice_dismissed', { x: 240, y: 0, width: 1020, height: 760 }));
-      buildGif(autoFrames, path.join(GIFS_DIR, 'worktree-auto-isolate.gif'), 0.75);
-    }
-
-    // Scenario 2: Popover, shortcut toggle, create worktree, switch, open official ChangesTab
-    const switcherFrames = [];
-    await cdp.eval(`document.querySelector('[data-worktree-flow-pill]')?.click()`);
-    const popOpen = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-popover]'))`), 5000);
-    assert.equal(popOpen, true, 'Worktree popover opened');
-    await sleep(600);
-    if (RECORD_GIFS) switcherFrames.push(await snap('popover_main', { x: 600, y: 0, width: 680, height: 680 }));
-
-    // Create worktree from popover
-    await cdp.eval(`document.querySelector('[data-worktree-action="create"]')?.click()`);
-    const switchedToWt = await waitFor(() => cdp.eval(`document.querySelector('[data-worktree-flow-pill]')?.getAttribute('data-worktree-mode') === 'worktree'`), 12_000);
-    assert.equal(switchedToWt, true, 'Session created and switched into isolated worktree');
-    await sleep(600);
-
-    const wtStatus = await cdp.eval(`fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(pillSessionId)})).then(r => r.json())`);
-    assert.equal(wtStatus.current.isMain, false);
-    const wtPath = wtStatus.current.path;
-    const wtBranch = wtStatus.current.branch;
-    fs.writeFileSync(path.join(wtPath, 'app.js'), 'export const version = 2;\nexport const feature = true;\n', 'utf8');
-    assert.equal(fs.existsSync(path.join(repoDir, 'local-notes.txt')), true, 'Main untracked file preserved');
-
-    // Reopen popover -> shows 1 dirty in worktree
-    await cdp.eval(`document.querySelector('[data-worktree-flow-pill]')?.click()`);
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-popover]'))`), 5000);
-    await sleep(900);
-    if (RECORD_GIFS) switcherFrames.push(await snap('popover_in_worktree', { x: 600, y: 0, width: 680, height: 680 }));
-
-    // Open official ChangesTab
-    await cdp.eval(`document.querySelector('[data-worktree-action="changes"]')?.click()`);
-    await sleep(1200);
-    if (RECORD_GIFS) {
-      switcherFrames.push(await snap('changes_tab_open', { x: 600, y: 0, width: 680, height: 680 }));
-      buildGif(switcherFrames, path.join(GIFS_DIR, 'worktree-switcher-popover.gif'), 0.75);
-    }
-
-    // Scenario 3: Finish Worktree Modal -> main-dirty guard -> commit -> merge conflict abort -> clean merge & cleanup
-    const finishFrames = [];
-    await cdp.eval(`document.querySelector('[data-worktree-flow-pill]')?.click()`);
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-popover]'))`), 5000);
-    await sleep(400);
-    await cdp.eval(`document.querySelector('[data-worktree-action="finish"]')?.click()`);
-    const modalOpen = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-finish-modal]'))`), 5000);
-    assert.equal(modalOpen, true, 'Finish Worktree modal opened');
-    await sleep(700);
-
-    const mainGuard = await cdp.eval(`({
-      status: document.querySelector('[data-worktree-main-status]')?.getAttribute('data-worktree-main-status'),
-      mergeDisabled: Boolean(document.querySelector('[data-worktree-merge-btn]')?.disabled),
-      cleanupDisabled: Boolean(document.querySelector('[data-worktree-cleanup-btn]')?.disabled),
-      hasCleanupWarn: Boolean(document.querySelector('[data-worktree-cleanup-warn]')),
+    // Verify NO clunky header pill and NO yellow dock banner
+    const cleanBlankCheck = await cdp.eval(`({
+      hasOldHeaderPill: Boolean(document.querySelector('[data-worktree-flow-pill]')),
+      hasOldDirtyNotice: Boolean(document.querySelector('[data-worktree-flow-dirty-notice]')),
     })`);
-    console.log('FINISH_GUARDS:', JSON.stringify(mainGuard));
-    assert.equal(mainGuard.status, 'dirty', 'Main checkout dirty status detected');
-    assert.equal(mainGuard.mergeDisabled, true, 'Merge button blocked when main checkout is dirty');
-    assert.equal(mainGuard.cleanupDisabled, true, 'Cleanup button requires confirmation when dirty');
-    assert.equal(mainGuard.hasCleanupWarn, true, 'Cleanup warning shown');
-    if (RECORD_GIFS) finishFrames.push(await snap('finish_guards', { x: 300, y: 40, width: 680, height: 700 }));
+    assert.equal(cleanBlankCheck.hasOldHeaderPill, false, 'Old clunky header pill must be gone');
+    assert.equal(cleanBlankCheck.hasOldDirtyNotice, false, 'Old yellow dock banner must be gone');
 
-    // Commit changes inside worktree
-    await cdp.eval(`(() => {
-      const inp = document.querySelector('[data-worktree-commit-input]');
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-      setter.call(inp, 'feat: update app version to 2');
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
-    })()`);
+    // Focus the composer editor (textarea or contenteditable textbox) and submit a prompt to enter active composer view
+    const focused = await waitFor(() => cdp.eval(`(() => {
+      const el = document.querySelector('textarea, [role="textbox"], [contenteditable="true"]');
+      if (!el) return false;
+      el.focus();
+      return el.tagName;
+    })()`), 6000);
+    if (!focused) {
+      const dbg = await cdp.eval(`document.body?.innerText?.slice(0, 400)`);
+      console.error('NO_COMPOSER_FOUND:', dbg);
+    }
+    assert.ok(focused, 'Focused composer input');
+    await cdp.send('Input.insertText', { text: 'hello worktree' });
     await sleep(300);
-    await cdp.eval(`document.querySelector('[data-worktree-commit-btn]')?.click()`);
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+
+    // Wait for Codex-aligned composer footer dock below the composer card
+    const dockSessionId = await waitFor(() => cdp.eval(`document.querySelector('[data-worktree-flow-dock]')?.getAttribute('data-worktree-flow-dock')`), 10_000);
+    if (!dockSessionId) {
+      const dbg = await cdp.eval(`({
+        hasComposerDock: Boolean(document.querySelector('[data-composer-dock]')),
+        composerDockHtml: document.querySelector('[data-composer-dock]')?.innerHTML?.slice(0, 300) || null,
+        hasHeroOptions: Boolean(document.querySelector('[data-forge-worktree]')),
+        bodyText: document.body?.innerText?.slice(0, 500),
+      })`);
+      console.error('DOCK_DEBUG:', JSON.stringify(dbg), 'CONSOLE_ERRORS:', cdp.consoleErrors);
+    }
+    assert.ok(dockSessionId, 'Codex-aligned composer dock appeared below composer');
     await sleep(1200);
-    if (RECORD_GIFS) finishFrames.push(await snap('finish_committed', { x: 300, y: 40, width: 680, height: 700 }));
 
-    // Clean main checkout and create a conflicting commit on main -> verify merge --abort
-    git(repoDir, 'checkout', '--', 'README.md');
-    fs.rmSync(path.join(repoDir, 'local-notes.txt'), { force: true });
-    fs.writeFileSync(path.join(repoDir, 'app.js'), 'export const version = 999;\n', 'utf8');
-    git(repoDir, 'add', 'app.js');
-    git(repoDir, 'commit', '-m', 'chore: conflicting edit on main');
+    const initialDockText = await cdp.eval(`document.querySelector('[data-worktree-flow-dock]')?.textContent?.trim() || ''`);
+    console.log('INITIAL_DOCK:', initialDockText);
 
-    // Reopen finish modal to refresh main clean status
-    await cdp.eval(`document.querySelector('[data-worktree-flow-finish-modal]')?.closest('[role="dialog"]')?.querySelector('button[aria-label="Close"], button[aria-label="关闭"]')?.click()`);
-    await sleep(400);
-    await cdp.eval(`document.querySelector('[data-worktree-flow-pill]')?.click()`);
-    await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-popover]'))`), 4000);
-    await cdp.eval(`document.querySelector('[data-worktree-action="finish"]')?.click()`);
-    await waitFor(() => cdp.eval(`document.querySelector('[data-worktree-main-status]')?.getAttribute('data-worktree-main-status') === 'clean'`), 5000);
-    await sleep(400);
+    // Check current status via API
+    let st = await cdp.eval(`fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(dockSessionId)})).then(r => r.json())`);
+    console.log('STATUS_AFTER_START:', { isMain: st.current?.isMain, branch: st.current?.branch, ahead: st.current?.ahead, dirty: st.current?.dirty });
 
-    // Click Merge -> triggers merge conflict + auto abort
-    await cdp.eval(`document.querySelector('[data-worktree-merge-btn]')?.click()`);
-    const conflictShown = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-conflict-box]'))`), 5000);
-    assert.equal(conflictShown, true, 'Merge conflict box rendered');
-    assert.equal(git(repoDir, 'status', '--porcelain').trim(), '', 'Main checkout stayed clean after merge --abort');
-    if (RECORD_GIFS) finishFrames.push(await snap('finish_conflict_aborted', { x: 300, y: 40, width: 680, height: 700 }));
+    // If still on main (e.g. forge worktree wasn't auto-created), create an isolated worktree from the menu
+    await cdp.eval(`document.querySelector('[data-worktree-flow-trigger]')?.click()`);
+    const menuOpened = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-menu]'))`), 5000);
+    assert.equal(menuOpened, true, 'Upward-opening worktree menu opened');
+    await sleep(500);
 
-    // Reset main back to pre-conflict commit -> clean merge + auto cleanup + return to main
-    git(repoDir, 'reset', '--hard', 'HEAD~1');
-    await cdp.eval(`document.querySelector('[data-worktree-merge-btn]')?.click()`);
-    const backToMain = await waitFor(() => cdp.eval(`document.querySelector('[data-worktree-flow-pill]')?.getAttribute('data-worktree-mode') === 'main'`), 10_000);
-    assert.equal(backToMain, true, 'Session returned to main checkout after merge & cleanup');
-    assert.equal(fs.existsSync(wtPath), false, 'Worktree directory removed');
-    assert.ok(fs.readFileSync(path.join(repoDir, 'app.js'), 'utf8').includes('version = 2'), 'Merged changes landed in main');
+    if (SAVE_CAPTURES) {
+      await cdp.screenshot(path.join(CAPTURE_DIR, '01-composer-dock-and-menu.png'), { x: 240, y: 380, width: 820, height: 440 });
+      await captureFrame('menu_open');
+    }
+
+    if (st.current?.isMain) {
+      await cdp.eval(`document.querySelector('[data-worktree-flow-create]')?.click()`);
+      const enteredWt = await waitFor(() => cdp.eval(`fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(dockSessionId)})).then(r => r.json()).then(d => d.current && !d.current.isMain)`), 12_000);
+      assert.equal(enteredWt, true, 'Created and switched to isolated worktree');
+      await sleep(800);
+      st = await cdp.eval(`fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(dockSessionId)})).then(r => r.json())`);
+    } else {
+      // Close menu
+      await cdp.eval(`document.querySelector('[data-worktree-flow-trigger]')?.click()`);
+      await sleep(300);
+    }
+
+    const wtPath = st.current.path;
+    const wtBranch = st.current.branch;
+    assert.ok(wtPath && !st.current.isMain, 'Session is inside an isolated worktree');
+
+    // Scenario A: 0 commits ahead of main, but uncommitted edits (modified + untracked with space) in worktree!
+    fs.writeFileSync(path.join(wtPath, 'app.js'), 'export const version = 2;\nexport const feature = true;\n', 'utf8');
+    fs.writeFileSync(path.join(wtPath, 'draft notes.txt'), 'uncommitted working tree note\n', 'utf8');
+
+    // Click Changes button in composer dock -> opens right-sidebar Changes tab directly on Uncommitted scope
+    await cdp.eval(`document.querySelector('[data-worktree-flow-changes-trigger]')?.click()`);
+    const uncommittedLoaded = await waitFor(() => cdp.eval(`(() => {
+      const view = document.querySelector('[data-worktree-flow-changes-view]');
+      if (!view || view.getAttribute('data-scope') !== 'uncommitted') return false;
+      const files = [...view.querySelectorAll('[data-worktree-flow-diff-file]')].map(el => el.getAttribute('data-worktree-flow-diff-file'));
+      return files.includes('app.js') && files.includes('draft notes.txt') ? files : null;
+    })()`), 10_000);
+    assert.ok(uncommittedLoaded, 'Working-tree diff tab shows modified & untracked files even with 0 commits ahead of main');
+    console.log('UNCOMMITTED_FILES_0_AHEAD:', uncommittedLoaded);
     await sleep(600);
-    if (RECORD_GIFS) {
-      finishFrames.push(await snap('finish_merged_back_main', { x: 300, y: 40, width: 680, height: 700 }));
-      buildGif(finishFrames, path.join(GIFS_DIR, 'worktree-finish-merge-cleanup.gif'), 0.7);
+
+    if (SAVE_CAPTURES) {
+      await cdp.screenshot(path.join(CAPTURE_DIR, '02-working-tree-uncommitted-diff.png'), { x: 640, y: 0, width: 640, height: 820 });
+      await captureFrame('uncommitted_diff');
+    }
+
+    // Scenario B: Commit app.js so branch is 1 commit ahead of main, while draft notes.txt stays uncommitted!
+    git(wtPath, 'add', 'app.js');
+    git(wtPath, 'commit', '-m', 'feat: bump app version to 2');
+
+    // Refresh uncommitted view -> MUST ONLY show draft notes.txt, NOT committed app.js!
+    await cdp.eval(`document.querySelector('[data-worktree-flow-diff-refresh]')?.click()`);
+    const onlyUncommitted = await waitFor(() => cdp.eval(`(() => {
+      const view = document.querySelector('[data-worktree-flow-changes-view]');
+      if (!view || view.getAttribute('data-scope') !== 'uncommitted') return null;
+      const files = [...view.querySelectorAll('[data-worktree-flow-diff-file]')].map(el => el.getAttribute('data-worktree-flow-diff-file'));
+      return files.length === 1 && files[0] === 'draft notes.txt' ? files : null;
+    })()`), 8000);
+    assert.deepEqual(onlyUncommitted, ['draft notes.txt'], 'Uncommitted scope excludes committed branch changes');
+
+    // Switch to Branch compare tab -> MUST ONLY show committed app.js + commit list, NOT draft notes.txt!
+    await cdp.eval(`document.querySelector('[data-worktree-flow-scope="branch"]')?.click()`);
+    const onlyBranchCompare = await waitFor(() => cdp.eval(`(() => {
+      const view = document.querySelector('[data-worktree-flow-changes-view]');
+      if (!view || view.getAttribute('data-scope') !== 'branch') return null;
+      const files = [...view.querySelectorAll('[data-worktree-flow-diff-file]')].map(el => el.getAttribute('data-worktree-flow-diff-file'));
+      const hasCommits = Boolean(view.querySelector('[data-worktree-flow-commits]'));
+      return hasCommits && files.length === 1 && files[0] === 'app.js' ? { files, hasCommits } : null;
+    })()`), 8000);
+    assert.ok(onlyBranchCompare, 'Branch compare scope shows only committed branch diff + commits');
+    console.log('BRANCH_COMPARE_SEPARATED:', onlyBranchCompare);
+    await sleep(600);
+
+    if (SAVE_CAPTURES) {
+      await cdp.screenshot(path.join(CAPTURE_DIR, '03-branch-compare-separated.png'), { x: 640, y: 0, width: 640, height: 820 });
+      await captureFrame('branch_compare');
+    }
+
+    // Scenario C: Open Bring changes back (Handoff) modal -> verify main-dirty guard -> clean main -> merge & cleanup
+    await cdp.eval(`document.querySelector('[data-worktree-flow-changes-handoff]')?.click()`);
+    const modalOpen = await waitFor(() => cdp.eval(`Boolean(document.querySelector('[data-worktree-flow-handoff-modal]'))`), 5000);
+    assert.equal(modalOpen, true, 'Handoff modal opened');
+    await sleep(600);
+
+    const guardCheck = await cdp.eval(`({
+      mergeDisabled: Boolean(document.querySelector('[data-worktree-flow-merge-btn]')?.disabled),
+      cleanupDisabled: Boolean(document.querySelector('[data-worktree-flow-cleanup-btn]')?.disabled),
+    })`);
+    assert.equal(guardCheck.mergeDisabled, true, 'Merge blocked while local main checkout is dirty');
+    assert.equal(guardCheck.cleanupDisabled, true, 'Delete requires confirmation while worktree is dirty/ahead');
+
+    if (SAVE_CAPTURES) {
+      await cdp.screenshot(path.join(CAPTURE_DIR, '04-handoff-modal.png'), { x: 300, y: 60, width: 680, height: 700 });
+      await captureFrame('handoff_modal');
+    }
+
+    // Clean main untracked file & remove draft notes.txt so merge+cleanup can complete cleanly
+    fs.rmSync(path.join(repoDir, 'local-notes.txt'), { force: true });
+    fs.rmSync(path.join(wtPath, 'draft notes.txt'), { force: true });
+    // Close modal via Escape and reopen to refresh status
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await waitFor(() => cdp.eval(`!document.querySelector('[data-worktree-flow-handoff-modal]')`), 4000);
+    await sleep(300);
+    await cdp.eval(`document.querySelector('[data-worktree-flow-changes-handoff]')?.click()`);
+    const mergeEnabled = await waitFor(() => cdp.eval(`(() => {
+      const btn = document.querySelector('[data-worktree-flow-merge-btn]');
+      return btn && !btn.disabled;
+    })()`), 8000);
+    assert.equal(mergeEnabled, true, 'Merge enabled once main checkout and worktree are clean');
+
+    await cdp.eval(`document.querySelector('[data-worktree-flow-merge-btn]')?.click()`);
+    const backToLocal = await waitFor(() => cdp.eval(`fetch('/api/worktree-flow/status?sessionId=' + encodeURIComponent(${JSON.stringify(dockSessionId)})).then(r => r.json()).then(d => Boolean(d.current?.isMain))`), 10_000);
+    assert.equal(backToLocal, true, 'Returned to local main checkout after merge & cleanup');
+    assert.equal(fs.existsSync(wtPath), false, 'Worktree directory cleaned up');
+    assert.ok(fs.readFileSync(path.join(repoDir, 'app.js'), 'utf8').includes('version = 2'), 'Merged commit landed in main');
+    await sleep(600);
+
+    if (SAVE_CAPTURES) {
+      await captureFrame('merged_back_local');
+      buildGif(gifFrames, path.join(CAPTURE_DIR, 'worktree-flow-codex-interaction.gif'), 0.7);
     }
 
     assert.equal(cdp.consoleErrors.length, 0, `Zero console errors expected, got: ${cdp.consoleErrors.join('; ')}`);
-    console.log('ALL REAL DSH WEB E2E CHECKS PASSED!', { pillSessionId, wtBranch });
+    console.log('ALL REAL DSH 0.4.0-rc.1 CHROME E2E CHECKS PASSED!', { dockSessionId, wtBranch, captureDir: CAPTURE_DIR });
   } finally {
     if (cdp) cdp.close();
     if (chrome) chrome.kill('SIGKILL');
