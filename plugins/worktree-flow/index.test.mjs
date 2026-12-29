@@ -12,15 +12,12 @@ import {
   Config,
   DEFAULT_SETTINGS,
   buildUntrackedFileDiff,
-  cleanupWorktree,
-  commitWorktreeChanges,
   createActionHandler,
   createDiffHandler,
   createStatusHandler,
   inspectRepositoryWorktrees,
   inspectWorkingTreeDiff,
   isPathWithin,
-  mergeOrApplyWorktree,
   normalizeComparePath,
   parseAheadBehind,
   parseGitStatusPorcelainZ,
@@ -351,145 +348,11 @@ test('inspectRepositoryWorktrees reports non-git, main dirty, pool worktrees, an
   }
 });
 
-test('commit, merge into clean main, and cleanup remove worktree and branch', async () => {
-  const repo = createTempRepo();
-  try {
-    const wt = addPoolWorktree(repo, 'dsh-merge-ok');
-    writeFileSync(path.join(wt, 'feature.js'), 'export const x = 1;\n', 'utf8');
-
-    const committed = await commitWorktreeChanges(wt, 'feat: add feature.js');
-    assert.equal(committed.ok, true);
-
-    const merged = await mergeOrApplyWorktree({
-      mainRoot: repo,
-      worktreePath: wt,
-      worktreeBranch: 'dsh-merge-ok',
-      targetBranch: 'main',
-      mode: 'merge',
-    });
-    assert.equal(merged.ok, true);
-    assert.equal(readFileSync(path.join(repo, 'feature.js'), 'utf8'), 'export const x = 1;\n');
-
-    const cleaned = await cleanupWorktree({
-      mainRoot: repo,
-      mainBranch: 'main',
-      worktreePath: wt,
-      branch: 'dsh-merge-ok',
-      force: false,
-      deleteBranch: true,
-    });
-    assert.equal(cleaned.ok, true);
-    assert.equal(cleaned.branchDeleted, true);
-    assert.equal(existsSync(wt), false);
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('merge guards against dirty main checkout and aborts cleanly on conflict', async () => {
-  const repo = createTempRepo();
-  try {
-    const wt = addPoolWorktree(repo, 'dsh-conflict');
-    writeFileSync(path.join(wt, 'README.md'), 'from worktree\n', 'utf8');
-    git(wt, 'add', 'README.md');
-    git(wt, 'commit', '-m', 'wt edit');
-
-    // 1. Main checkout dirty guard
-    writeFileSync(path.join(repo, 'temp.txt'), 'dirty\n', 'utf8');
-    const dirtyRes = await mergeOrApplyWorktree({
-      mainRoot: repo,
-      worktreePath: wt,
-      worktreeBranch: 'dsh-conflict',
-      targetBranch: 'main',
-      mode: 'merge',
-    });
-    assert.equal(dirtyRes.ok, false);
-    assert.equal(dirtyRes.code, 'main-dirty');
-    assert.equal(existsSync(path.join(repo, 'temp.txt')), true);
-    rmSync(path.join(repo, 'temp.txt'));
-
-    // 2. Conflicting commit on main -> merge aborts and keeps main clean
-    writeFileSync(path.join(repo, 'README.md'), 'from main\n', 'utf8');
-    git(repo, 'add', 'README.md');
-    git(repo, 'commit', '-m', 'main edit');
-
-    const conflictRes = await mergeOrApplyWorktree({
-      mainRoot: repo,
-      worktreePath: wt,
-      worktreeBranch: 'dsh-conflict',
-      targetBranch: 'main',
-      mode: 'merge',
-    });
-    assert.equal(conflictRes.ok, false);
-    assert.equal(conflictRes.code, 'merge-conflict');
-    assert.deepEqual(conflictRes.conflicts, ['README.md']);
-    assert.equal(readFileSync(path.join(repo, 'README.md'), 'utf8'), 'from main\n');
-    const mainStatus = git(repo, 'status', '--porcelain');
-    assert.equal(mainStatus.trim(), '');
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('apply mode applies worktree diff cleanly to main checkout', async () => {
-  const repo = createTempRepo();
-  try {
-    const wt = addPoolWorktree(repo, 'dsh-apply');
-    writeFileSync(path.join(wt, 'README.md'), 'hello\napplied line\n', 'utf8');
-    git(wt, 'add', 'README.md');
-    git(wt, 'commit', '-m', 'apply change');
-
-    const applied = await mergeOrApplyWorktree({
-      mainRoot: repo,
-      worktreePath: wt,
-      worktreeBranch: 'dsh-apply',
-      targetBranch: 'main',
-      mode: 'apply',
-    });
-    assert.equal(applied.ok, true);
-    assert.equal(readFileSync(path.join(repo, 'README.md'), 'utf8'), 'hello\napplied line\n');
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('cleanup requires explicit force confirmation for dirty/untracked or unmerged worktrees', async () => {
-  const repo = createTempRepo();
-  try {
-    const wt = addPoolWorktree(repo, 'dsh-dirty-wt');
-    writeFileSync(path.join(wt, 'scratch.log'), 'untracked\n', 'utf8');
-
-    const blocked = await cleanupWorktree({
-      mainRoot: repo,
-      mainBranch: 'main',
-      worktreePath: wt,
-      branch: 'dsh-dirty-wt',
-      force: false,
-    });
-    assert.equal(blocked.ok, false);
-    assert.equal(blocked.code, 'confirm-required');
-    assert.equal(blocked.dirty.untracked, 1);
-    assert.equal(existsSync(wt), true);
-
-    const forced = await cleanupWorktree({
-      mainRoot: repo,
-      mainBranch: 'main',
-      worktreePath: wt,
-      branch: 'dsh-dirty-wt',
-      force: true,
-      deleteBranch: true,
-    });
-    assert.equal(forced.ok, true);
-    assert.equal(existsSync(wt), false);
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('HTTP handlers enforce owner auth, serve working-tree diff, and block actions while session is running', async () => {
+test('HTTP handlers enforce owner auth, serve working-tree diff, reject removed actions, and guard running sessions', async () => {
   const repo = createTempRepo();
   try {
     writeFileSync(path.join(repo, 'README.md'), 'hello updated\n', 'utf8');
+    const wt = addPoolWorktree(repo, 'dsh-switch-target');
     let cwd = repo;
     const session = { id: 'sess-1', header: { cwd, title: 'S1' } };
     const agent = { status: 'running', session };
@@ -531,6 +394,42 @@ test('HTTP handlers enforce owner auth, serve working-tree diff, and block actio
     await actionHandler(a1.req, a1.res, { principal: { kind: 'owner' } });
     assert.equal(a1.res.status, 409);
     assert.equal(a1.res.json().code, 'session-running');
+
+    // Once idle, switching worktree (enter/exit) works while removed actions return 400 unknown-action
+    agent.status = 'idle';
+    const enterReq = createMockReqRes({
+      method: 'POST',
+      url: API_ACTION_PATH,
+      headers: { 'content-type': 'application/json' },
+      body: { action: 'enter', sessionId: 'sess-1', path: wt },
+    });
+    await actionHandler(enterReq.req, enterReq.res, { principal: { kind: 'owner' } });
+    assert.equal(enterReq.res.status, 200);
+    assert.equal(enterReq.res.json().ok, true);
+    assert.equal(enterReq.res.json().branch, 'dsh-switch-target');
+
+    const exitReq = createMockReqRes({
+      method: 'POST',
+      url: API_ACTION_PATH,
+      headers: { 'content-type': 'application/json' },
+      body: { action: 'exit', sessionId: 'sess-1' },
+    });
+    await actionHandler(exitReq.req, exitReq.res, { principal: { kind: 'owner' } });
+    assert.equal(exitReq.res.status, 200);
+    assert.equal(exitReq.res.json().ok, true);
+    assert.equal(exitReq.res.json().branch, 'main');
+
+    for (const removedAction of ['commit', 'merge', 'cleanup']) {
+      const badReq = createMockReqRes({
+        method: 'POST',
+        url: API_ACTION_PATH,
+        headers: { 'content-type': 'application/json' },
+        body: { action: removedAction, sessionId: 'sess-1' },
+      });
+      await actionHandler(badReq.req, badReq.res, { principal: { kind: 'owner' } });
+      assert.equal(badReq.res.status, 400);
+      assert.equal(badReq.res.json().code, 'unknown-action');
+    }
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
@@ -601,6 +500,7 @@ test('client.js registers Codex-aligned composer dock and right-sidebar changes 
 
   const registeredSlots = [];
   const registeredTabs = [];
+  const registeredShortcuts = [];
   const openedResources = [];
   const fetchedUrls = [];
   sandbox.fetch = async (url) => {
@@ -614,7 +514,7 @@ test('client.js registers Codex-aligned composer dock and right-sidebar changes 
     effect: (fn) => fn?.(),
     locale: { register: () => () => {}, bind: () => (k) => k },
     configForms: { get: () => ({ getSnapshot: () => ({ values: { defaultWorktree: true } }) }) },
-    shortcuts: { register: () => () => {} },
+    shortcuts: { register: (cmd) => { registeredShortcuts.push(cmd.id); return () => {}; } },
     sessions: { get: () => ({ getSnapshot: () => ({ empty: true, cwd: '/tmp/repo' }) }) },
     uiSession: {
       adapter: { current: { subscribe: () => () => {}, getSnapshot: () => ({ key: 'sess-42' }) } },
@@ -639,11 +539,13 @@ test('client.js registers Codex-aligned composer dock and right-sidebar changes 
   assert.ok(registeredSlots.includes('sidebar.right.pane.tab'));
   assert.ok(registeredSlots.includes('sidebar.right.pane.tab.title'));
   assert.ok(registeredSlots.includes('settings.general.item'));
-  assert.ok(registeredSlots.includes('shell.overlay'));
-  // Must NOT clutter header, hero, or input dock
+  assert.deepEqual(registeredShortcuts, ['worktreeFlow.open']);
+  // Must NOT clutter header, hero, input dock, or shell overlay (handoff modal/toast removed)
+  assert.equal(registeredSlots.includes('shell.overlay'), false);
   assert.equal(registeredSlots.includes('conversation.session.header.utilities'), false);
   assert.equal(registeredSlots.includes('conversation.hero.options'), false);
   assert.equal(registeredSlots.includes('conversation.input.dock'), false);
+  assert.equal(Object.keys(mod.__internal.zh).some((k) => k.startsWith('handoff.') || k.startsWith('toast.')), false);
 
   assert.equal(registeredTabs.length, 1);
   assert.equal(registeredTabs[0].id, mod.__internal.CHANGES_TAB_ID);
