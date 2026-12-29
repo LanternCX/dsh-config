@@ -213,13 +213,13 @@ window.__ModuleLoader__.load({
 
     const NS = 'messageEditRewind';
     const SETTINGS_NAMESPACE = 'message-edit-rewind';
+    const RPC_CHANNEL = '/message-edit-rewind';
     const TARGET_KIND = 'dsh-user-message';
     const ICON_EDIT_KEY = 'message-edit-rewind.edit';
     const ICON_FORK_KEY = 'message-edit-rewind.fork';
 
     const inject = [
-      'remote',
-      'remote:session',
+      'connection',
       'slots',
       'locale',
       'contextMenus',
@@ -281,15 +281,22 @@ window.__ModuleLoader__.load({
     const ERROR_CODE_KEYS = {
       disabled: 'error.disabled',
       'empty-draft': 'error.emptyDraft',
+      'empty-edit': 'error.emptyDraft',
       'target-not-found': 'error.targetNotFound',
       'subagent-unsupported': 'error.subagentUnsupported',
       'session-running': 'error.sessionRunning',
       submitting: 'error.submitting',
       'fork-unavailable': 'error.forkUnavailable',
+      'create-unavailable': 'error.forkUnavailable',
+      'controller-unavailable': 'error.forkUnavailable',
       'invalid-boundary': 'error.forkFailed',
+      'boundary-failed': 'error.forkFailed',
+      'child-creation-failed': 'error.forkFailed',
       'fork-failed': 'error.forkFailed',
+      'archive-failed': 'error.submitFailed',
       'prompt-unavailable': 'error.promptUnavailable',
       'prompt-failed': 'error.promptFailed',
+      forbidden: 'error.submitFailed',
       'submit-failed': 'error.submitFailed',
     };
 
@@ -309,13 +316,6 @@ window.__ModuleLoader__.load({
         return ctx.locale.bind(NS);
       }
       return (key, params) => interpolate(locales.en[key] ?? key, params);
-    }
-
-    function mintId() {
-      if (typeof globalThis.crypto?.randomUUID === 'function') {
-        return globalThis.crypto.randomUUID();
-      }
-      return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     }
 
     function resolvedClientTimeZone() {
@@ -775,38 +775,21 @@ window.__ModuleLoader__.load({
       return { ok: false, code: 'fork-unavailable' };
     }
 
-    async function sendPromptToChild(ctx, childId, text, signal) {
-      const requestId = mintId();
-      const content = [{ type: 'text', text }];
-      const clientTimeZone = resolvedClientTimeZone();
-
-      if (typeof ctx?.remote?.session?.prompt === 'function') {
-        const result = await ctx.remote.session.prompt(
-          {
-            requestId,
-            sessionId: childId,
-            mode: 'queue',
-            content,
-            ...(clientTimeZone !== undefined ? { clientTimeZone } : {}),
-          },
-          signal,
-        );
-        if (result && typeof result === 'object' && result.ok === false) {
-          return { ok: false, code: 'prompt-failed' };
-        }
-        return { ok: true, transport: 'remote.session.prompt', requestId };
+    async function requestHostRewindEdit(ctx, payload, signal) {
+      if (typeof ctx?.connection?.rpc?.call !== 'function') {
+        return { ok: false, code: 'fork-unavailable' };
       }
-
-      const binding = typeof ctx?.sessions?.binding === 'function' ? ctx.sessions.binding(childId) : undefined;
-      if (binding?.session && typeof binding.session.prompt === 'function') {
-        const result = await binding.session.prompt(content, 'queue', signal, requestId);
-        if (result && typeof result === 'object' && result.ok === false) {
-          return { ok: false, code: 'prompt-failed' };
-        }
-        return { ok: true, transport: 'session.prompt', requestId };
+      const res = await ctx.connection.rpc.call(RPC_CHANNEL, 'edit', payload, signal);
+      if (!res || res.ok !== true || !res.value?.childSessionId) {
+        return { ok: false, code: res?.error?.code ?? 'submit-failed' };
       }
+      return { ok: true, value: res.value };
+    }
 
-      return { ok: false, code: 'prompt-unavailable' };
+    function extractRewindChildSessionId(text) {
+      if (typeof text !== 'string') return null;
+      const match = text.match(/^Rewound to session\s+(\S+)\s+before turn\s+#\d+/);
+      return match ? match[1] : null;
     }
 
     function openChildSession(ctx, childId) {
@@ -876,8 +859,6 @@ window.__ModuleLoader__.load({
             draftText: opts.draftText ?? opts.originalText ?? '',
             busy: false,
             errorCode: null,
-            pendingChildId: null,
-            pendingForkMethod: null,
           };
           drafts.set(sessionId, draft);
           notify();
@@ -969,38 +950,23 @@ window.__ModuleLoader__.load({
           notify();
 
           try {
-            let atSeq = cur.atSeq;
             let targetMessageId = cur.messageId;
             let targetTurnIndex = cur.turnIndex;
 
             const effectiveSnapshot = snapshot ?? snapshots.get(sessionId) ?? null;
-            const eventWindow = await ensureHistoryBeforeTarget(ctx, sessionId, cur.messageId, cur.seq);
-            if (!isCurrent()) return { ok: false, code: 'cancelled' };
-
             if (effectiveSnapshot) {
               const resolved = resolveTargetFromSnapshot(
                 effectiveSnapshot,
                 { messageId: cur.messageId, turnIndex: cur.turnIndex },
-                eventWindow,
+                readDurableEventWindow(ctx, sessionId),
               );
               if (resolved) {
-                atSeq = resolved.atSeq;
                 targetMessageId = resolved.messageId;
                 targetTurnIndex = resolved.turnIndex;
               }
-            } else if (eventWindow && eventWindow.events.length > 0) {
-              const rawTargetIdx = findTargetEventIndex(eventWindow.events, cur.messageId, cur.seq);
-              if (rawTargetIdx !== -1) {
-                const computed = computeBoundaryFromRawEvents(
-                  eventWindow.events,
-                  rawTargetIdx,
-                  Boolean(eventWindow.hasMore),
-                );
-                if (computed !== null) atSeq = computed.atSeq;
-              }
             }
 
-            if (typeof atSeq !== 'number' || !Number.isSafeInteger(atSeq)) {
+            if (targetMessageId === null && targetTurnIndex === null) {
               if (isCurrent()) {
                 inflight.delete(sessionId);
                 drafts.set(sessionId, { ...cur, busy: false, errorCode: 'target-not-found' });
@@ -1009,38 +975,28 @@ window.__ModuleLoader__.load({
               return { ok: false, code: 'target-not-found' };
             }
 
-            let childId = cur.pendingChildId ?? null;
-            let forkMethod = cur.pendingForkMethod ?? null;
-
-            if (!childId) {
-              const forked = await forkBeforeTarget(ctx, sessionId, atSeq);
-              if (!isCurrent()) return { ok: false, code: 'cancelled' };
-              if (!forked.ok || !forked.childId) {
-                const code = forked.code ?? 'fork-failed';
-                inflight.delete(sessionId);
-                drafts.set(sessionId, { ...cur, busy: false, errorCode: code });
-                notify();
-                return { ok: false, code };
-              }
-              childId = forked.childId;
-              forkMethod = forked.method;
-            }
-
-            const sent = await sendPromptToChild(ctx, childId, editedText, abortController.signal);
+            const clientTimeZone = resolvedClientTimeZone();
+            const rewound = await requestHostRewindEdit(
+              ctx,
+              {
+                sessionId,
+                messageId: targetMessageId,
+                target: targetTurnIndex ?? -1,
+                text: editedText,
+                ...(clientTimeZone !== undefined ? { clientTimeZone } : {}),
+              },
+              abortController.signal,
+            );
             if (!isCurrent()) return { ok: false, code: 'cancelled' };
-            if (!sent.ok) {
+            if (!rewound.ok || !rewound.value?.childSessionId) {
+              const code = rewound.code ?? 'submit-failed';
               inflight.delete(sessionId);
-              drafts.set(sessionId, {
-                ...cur,
-                busy: false,
-                errorCode: sent.code ?? 'prompt-failed',
-                pendingChildId: childId,
-                pendingForkMethod: forkMethod,
-              });
+              drafts.set(sessionId, { ...cur, busy: false, errorCode: code });
               notify();
-              return { ok: false, code: sent.code ?? 'prompt-failed', childId };
+              return { ok: false, code };
             }
 
+            const childId = rewound.value.childSessionId;
             inflight.delete(sessionId);
             const opened = openChildSession(ctx, childId);
             drafts.delete(sessionId);
@@ -1051,10 +1007,9 @@ window.__ModuleLoader__.load({
               sourceSessionId: sessionId,
               childSessionId: childId,
               messageId: targetMessageId,
-              turnIndex: targetTurnIndex,
-              atSeq,
-              forkMethod,
-              promptTransport: sent.transport ?? null,
+              turnIndex: rewound.value.targetIndex ?? targetTurnIndex,
+              atSeq: rewound.value.boundarySeq ?? cur.atSeq,
+              origin: rewound.value.origin ?? 'rewind',
               opened,
             };
           } catch {
@@ -1437,6 +1392,19 @@ window.__ModuleLoader__.load({
         controller.dispose();
         preference.dispose();
       }, 'message-edit-rewind: state lifecycle');
+
+      const onCommandExecuted = (_sessionId, commandName, result) => {
+        if ((commandName !== 'rewind' && commandName !== 'edit') || result?.kind !== 'success') return;
+        const childId = extractRewindChildSessionId(result.text);
+        if (childId) openChildSession(ctx, childId);
+      };
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(['commandUi'], (scope) => {
+          scope.on?.('command/executed', onCommandExecuted);
+        });
+      } else if (typeof ctx.on === 'function') {
+        ctx.effect(() => ctx.on('command/executed', onCommandExecuted), 'message-edit-rewind: command navigation');
+      }
 
       const notifyError = (code) => {
         const message = t(errorKeyForCode(code));

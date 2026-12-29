@@ -5,6 +5,22 @@ import { pathToFileURL } from 'node:url';
 export const name = 'message-edit-rewind';
 export const inject = ['sessions'];
 export const DEFAULT_SETTINGS = Object.freeze({ enabled: true });
+export const RPC_CHANNEL = '/message-edit-rewind';
+
+async function loadHostModule(specifier) {
+  try {
+    return await import(specifier);
+  } catch {}
+
+  const hostEntry = process.argv?.[1];
+  if (typeof hostEntry === 'string' && hostEntry.length > 0) {
+    try {
+      const resolved = createRequire(hostEntry).resolve(specifier);
+      return await import(pathToFileURL(resolved).href);
+    } catch {}
+  }
+  return null;
+}
 
 function isCompatibleSchemastery(z) {
   return Boolean(
@@ -16,21 +32,14 @@ function isCompatibleSchemastery(z) {
 }
 
 async function loadSchemastery() {
-  try {
-    const mod = await import('@deepseek-ai/schemastery');
-    if (isCompatibleSchemastery(mod?.default)) return mod.default;
-  } catch {}
-
-  const hostEntry = process.argv?.[1];
-  if (typeof hostEntry === 'string' && hostEntry.length > 0) {
-    try {
-      const resolved = createRequire(hostEntry).resolve('@deepseek-ai/schemastery');
-      const mod = await import(pathToFileURL(resolved).href);
-      if (isCompatibleSchemastery(mod?.default)) return mod.default;
-    } catch {}
-  }
-  return null;
+  const mod = await loadHostModule('@deepseek-ai/schemastery');
+  return isCompatibleSchemastery(mod?.default) ? mod.default : null;
 }
+
+const agentModule = await loadHostModule('@deepseek-ai/dsh-agent');
+const installModelSelectionFn = typeof agentModule?.installModelSelection === 'function'
+  ? agentModule.installModelSelection
+  : null;
 
 function createVolatileFallback(initialValue) {
   let current = initialValue;
@@ -345,21 +354,71 @@ async function resolveWorkspace(ctx, sourceHeader) {
   return undefined;
 }
 
+function extractLatestTitle(events) {
+  if (!Array.isArray(events)) return undefined;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (ev?.type === 'session/title' && typeof ev.data?.title === 'string' && ev.data.title.trim()) {
+      return ev.data.title;
+    }
+  }
+  return undefined;
+}
+
+function extractModelSelection(events) {
+  if (!Array.isArray(events)) return undefined;
+  let lastUsed = null;
+  let pending = null;
+  for (const ev of events) {
+    if (ev?.type === 'model/selection' && ev.data?.provider && ev.data?.model) {
+      pending = {
+        provider: ev.data.provider,
+        model: ev.data.model,
+        ...(ev.data.reasoningEffort !== undefined ? { reasoningEffort: ev.data.reasoningEffort } : {}),
+      };
+    } else if (ev?.type === 'request/header' && ev.data?.header?.config?.provider && ev.data?.header?.config?.model) {
+      const cfg = ev.data.header.config;
+      const eff = ev.data.header.adapterDefaults?.reasoningEffort === true ? undefined : cfg.reasoningEffort;
+      lastUsed = {
+        provider: cfg.provider,
+        model: cfg.model,
+        ...(eff !== undefined ? { reasoningEffort: eff } : {}),
+      };
+      if (
+        pending &&
+        pending.provider === lastUsed.provider &&
+        pending.model === lastUsed.model &&
+        pending.reasoningEffort === lastUsed.reasoningEffort
+      ) {
+        pending = null;
+      }
+    }
+  }
+  return pending ?? lastUsed ?? undefined;
+}
+
+function isRunningSession(ctx, sessionId) {
+  const agents = getService(ctx, 'agents');
+  const agent = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined;
+  return agent?.status === 'running';
+}
+
 async function loadSessionSnapshot(ctx, session) {
   const query = getService(ctx, 'sessionQuery');
   if (query && typeof query.observeSession === 'function') {
     const observed = await query.observeSession(session.id);
     try {
-      const events = Array.isArray(observed.events)
-        ? observed.events
-        : typeof observed.data?.readEvents === 'function'
-          ? await observed.data.readEvents(0, (observed.cursor ?? -1) + 1)
+      const events = typeof observed.data?.readEvents === 'function'
+        ? await observed.data.readEvents(0, observed.persistedEventCount ?? ((observed.cursor ?? -1) + 1))
+        : Array.isArray(observed.events)
+          ? observed.events
           : [];
       return {
         fromQuery: true,
         header: observed.header ?? session.header ?? { id: session.id },
         events,
         persistedEventCount: observed.persistedEventCount,
+        agentPreset: observed.projections?.values?.agentPreset ?? observed.header?.agentPreset,
       };
     } finally {
       observed?.[Symbol.dispose]?.();
@@ -372,6 +431,7 @@ async function loadSessionSnapshot(ctx, session) {
       header: session.header ?? { id: session.id },
       events: session.snapshotEvents(),
       persistedEventCount: session.persistedEventCount,
+      agentPreset: session.header?.agentPreset,
     };
   }
 
@@ -380,20 +440,135 @@ async function loadSessionSnapshot(ctx, session) {
     header: session?.header ?? { id: session?.id },
     events: [],
     persistedEventCount: undefined,
+    agentPreset: session?.header?.agentPreset,
   };
 }
 
-async function submitEditedPrompt(ctx, childSessionId, editedText) {
+async function createFirstMessageRewindSession(ctx, sourceHeader, workspace, sourcePreset) {
+  const agents = getService(ctx, 'agents');
+  if (!agents || typeof agents.create !== 'function') {
+    return {
+      ok: false,
+      code: 'create-unavailable',
+      message: 'Host agents.create is unavailable for first-message rewind.',
+    };
+  }
+
+  const registry = getService(ctx, 'workspaceRegistry');
+  const cwd = sourceHeader.cwd
+    ?? (workspace?.defaultEnvironmentId !== undefined
+      ? registry?.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
+      : undefined)
+    ?? process.cwd();
+
+  const presets = getService(ctx, 'agentPresets');
+  let resolvedPreset = typeof sourcePreset === 'string' && sourcePreset.length > 0 ? sourcePreset : undefined;
+  if (presets && typeof presets.resolve === 'function') {
+    const resolved = await presets.resolve(resolvedPreset);
+    resolvedPreset = resolved?.id;
+  }
+
+  const defaults = getService(ctx, 'agentDefaultModel');
+  const agentOptions = defaults && typeof defaults.currentSelection === 'function'
+    ? {
+        get provider() { return defaults.currentSelection().provider; },
+        get model() { return defaults.currentSelection().model; },
+        get reasoningEffort() { return defaults.currentSelection().reasoningEffort; },
+      }
+    : undefined;
+
+  const childId = `session-${randomUUID()}`;
+  const handle = await agents.create({
+    sessionId: childId,
+    ...(agentOptions ? { agentOptions } : {}),
+    meta: {
+      cwd,
+      origin: 'rewind',
+      parentSession: sourceHeader.id,
+      ...(resolvedPreset ? { agentPreset: resolvedPreset } : {}),
+    },
+    setup: async (agentCtx) => {
+      installModelSelectionFn?.(agentCtx);
+      if (presets && resolvedPreset && typeof presets.mount === 'function') {
+        await presets.mount(agentCtx, resolvedPreset);
+      }
+    },
+  });
+
+  const createdId = handle?.agent?.id ?? childId;
+  if (workspace && typeof workspace.attachSession === 'function') {
+    await workspace.attachSession(createdId);
+  }
+  return { ok: true, sessionId: createdId };
+}
+
+async function preserveTitle(ctx, childId, sourceTitle) {
+  if (typeof sourceTitle !== 'string' || !sourceTitle.trim()) return;
+  const sessions = getService(ctx, 'sessions');
+  const agents = getService(ctx, 'agents');
+  const childSession = (typeof sessions?.get === 'function' ? sessions.get(childId) : undefined)
+    ?? (typeof agents?.get === 'function' ? agents.get(childId)?.session : undefined);
+  const titles = getService(ctx, 'sessionTitle');
+  if (titles && childSession) {
+    const existing = typeof titles.get === 'function' ? titles.get(childSession)?.title : undefined;
+    if (existing === sourceTitle) return;
+    if (typeof titles.rename === 'function') {
+      try {
+        titles.rename(childSession, sourceTitle);
+        return;
+      } catch {
+        // Fall through to controller.rename.
+      }
+    }
+  }
+  const controller = getService(ctx, 'sessionController');
+  if (controller && typeof controller.rename === 'function') {
+    try {
+      await controller.rename({ sessionId: childId, title: sourceTitle });
+    } catch {
+      // Non-fatal if title service is unavailable.
+    }
+  }
+}
+
+async function preserveModelSelection(ctx, childId, sourceSelection) {
+  if (!sourceSelection?.provider || !sourceSelection?.model) return;
+  const agents = getService(ctx, 'agents');
+  const childAgent = typeof agents?.get === 'function' ? agents.get(childId) : undefined;
+  if (!childAgent?.model || typeof childAgent.model.select !== 'function') return;
+  const current = typeof childAgent.model.current === 'function' ? childAgent.model.current() : undefined;
+  if (
+    current &&
+    current.provider === sourceSelection.provider &&
+    current.model === sourceSelection.model &&
+    current.reasoningEffort === sourceSelection.reasoningEffort
+  ) {
+    return;
+  }
+  const llm = getService(ctx, 'llm');
+  if (llm && typeof llm.resolveCallConfig === 'function') {
+    try {
+      await llm.resolveCallConfig(sourceSelection);
+    } catch {
+      return;
+    }
+  }
+  childAgent.model.select(sourceSelection);
+}
+
+async function submitEditedPrompt(ctx, childSessionId, editedText, { signal, clientTimeZone } = {}) {
   const controller = getService(ctx, 'sessionController');
   if (controller && typeof controller.prompt === 'function') {
+    const effectiveSignal = signal ?? new AbortController().signal;
     await controller.prompt(
       {
         requestId: randomUUID(),
         sessionId: childSessionId,
         mode: 'queue',
         content: [{ type: 'text', text: editedText }],
+        ...(typeof clientTimeZone === 'string' && clientTimeZone.length > 0 ? { clientTimeZone } : {}),
       },
-      { kind: 'user' },
+      effectiveSignal,
     );
     return true;
   }
@@ -422,6 +597,7 @@ function readEnabled(config) {
 
 export function apply(ctx, config) {
   let disposed = false;
+  const inflightSessions = new Set();
 
   if (typeof ctx?.inject === 'function') {
     ctx.inject(['settings'], (child) => {
@@ -441,56 +617,46 @@ export function apply(ctx, config) {
     }
   };
 
-  async function executeRequest(session, request) {
+  const fail = (kind, sourceSessionId, code, message) => {
+    const err = { kind, sourceSessionId, code, message };
+    emitEvent('message-edit-rewind/error', err);
+    return { ok: false, ...err };
+  };
+
+  async function executeRequest(session, request, options = {}) {
     if (disposed) return { ok: false, code: 'disposed', message: 'Plugin is unloading.' };
     if (!readEnabled(config)) {
-      const err = {
-        kind: request?.kind ?? 'unknown',
-        sourceSessionId: session?.id ?? null,
-        code: 'disabled',
-        message: 'Message edit/rewind is disabled in settings.',
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
+      return fail(request?.kind ?? 'unknown', session?.id ?? null, 'disabled', 'Message edit/rewind is disabled in settings.');
     }
     if (!session?.id) return { ok: false, code: 'invalid-session', message: 'Session is required.' };
     if (isSubagentSession(session)) {
-      const err = {
-        kind: request.kind,
-        sourceSessionId: session.id,
-        code: 'subagent-unsupported',
-        message: 'Message edit/rewind is not supported in subagent sessions.',
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
+      return fail(request?.kind ?? 'unknown', session.id, 'subagent-unsupported', 'Message edit/rewind is not supported in subagent sessions.');
     }
 
-    if (request.kind === 'invalid') {
-      const err = {
-        kind: request.command ?? 'invalid',
-        sourceSessionId: session.id,
-        code: 'invalid-command',
-        message: request.reason,
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
+    if (request?.kind === 'invalid') {
+      return fail(request.command ?? 'invalid', session.id, 'invalid-command', request.reason);
     }
 
-    if (request.kind !== 'list' && request.kind !== 'rewind' && request.kind !== 'edit') {
-      const err = {
-        kind: String(request.kind ?? 'unknown'),
-        sourceSessionId: session.id,
-        code: 'invalid-command',
-        message: `Unsupported request kind: ${String(request.kind ?? 'unknown')}`,
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
+    if (request?.kind !== 'list' && request?.kind !== 'rewind' && request?.kind !== 'edit') {
+      return fail(
+        String(request?.kind ?? 'unknown'),
+        session.id,
+        'invalid-command',
+        `Unsupported request kind: ${String(request?.kind ?? 'unknown')}`,
+      );
     }
-
-    const snapshot = await loadSessionSnapshot(ctx, session);
-    const turns = extractUserTurns(snapshot.events, snapshot.persistedEventCount);
 
     if (request.kind === 'list') {
+      let snapshot;
+      try {
+        snapshot = await loadSessionSnapshot(ctx, session);
+      } catch (error) {
+        return fail('list', session.id, 'target-not-found', error instanceof Error ? error.message : 'Could not read source session.');
+      }
+      if (isSubagentSession({ header: snapshot.header })) {
+        return fail('list', session.id, 'subagent-unsupported', 'Message edit/rewind is not supported in subagent sessions.');
+      }
+      const turns = extractUserTurns(snapshot.events, snapshot.persistedEventCount);
       const summary = turns.length === 0
         ? 'No rewindable user messages in this session.'
         : turns.map((t) => `#${t.index} (seq ${t.seq}): ${t.preview}`).join('\n');
@@ -503,130 +669,194 @@ export function apply(ctx, config) {
       return { ok: true, ...payload };
     }
 
-    const resolved = resolveTargetTurn(turns, request.target ?? -1);
-    if (!resolved) {
-      const err = {
-        kind: request.kind,
-        sourceSessionId: session.id,
-        code: 'target-not-found',
-        message: `Target turn ${String(request.target ?? -1)} not found (session has ${turns.length} user turn(s)).`,
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
+    if (inflightSessions.has(session.id)) {
+      return fail(request.kind, session.id, 'submitting', 'A rewind or edit is already in progress for this session.');
     }
+    inflightSessions.add(session.id);
 
-    const { index: targetIndex, turn: targetTurn } = resolved;
-    const editedText = request.kind === 'edit' ? String(request.text ?? '').trim() : undefined;
-    if (request.kind === 'edit' && !editedText) {
-      const err = {
-        kind: 'edit',
-        sourceSessionId: session.id,
-        code: 'empty-edit',
-        message: 'Edited message text must be non-empty.',
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
-    }
-
-    const boundary = computeRewindBoundary(snapshot.events, targetTurn.eventIndex, snapshot.persistedEventCount);
-    if (!boundary) {
-      const err = {
-        kind: request.kind,
-        sourceSessionId: session.id,
-        code: 'boundary-failed',
-        message: `Could not compute rewind boundary for turn #${targetIndex}.`,
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
-    }
-
-    const controller = getService(ctx, 'sessionController');
-    if (!controller) {
-      const err = {
-        kind: request.kind,
-        sourceSessionId: session.id,
-        code: 'controller-unavailable',
-        message: 'Host sessionController service is unavailable.',
-      };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
-    }
-
-    let childId;
-    if (boundary.isFirstMessageBoundary) {
-      if (typeof controller.create !== 'function') {
-        const err = {
-          kind: request.kind,
-          sourceSessionId: session.id,
-          code: 'create-unavailable',
-          message: 'Host sessionController.create is unavailable for first-message rewind.',
-        };
-        emitEvent('message-edit-rewind/error', err);
-        return { ok: false, ...err };
+    try {
+      let snapshot;
+      try {
+        snapshot = await loadSessionSnapshot(ctx, session);
+      } catch (error) {
+        return fail(request.kind, session.id, 'target-not-found', error instanceof Error ? error.message : 'Could not read source session.');
       }
-      const workspace = await resolveWorkspace(ctx, { id: session.id, ...snapshot.header });
-      const createReq = {
-        ...(workspace?.id !== undefined
-          ? { workspaceId: workspace.id }
-          : snapshot.header?.cwd !== undefined
-            ? { cwd: snapshot.header.cwd }
-            : {}),
-        ...(typeof snapshot.header?.agentPreset === 'string' && snapshot.header.agentPreset.length > 0
-          ? { agentPreset: snapshot.header.agentPreset }
-          : {}),
-      };
-      const created = await controller.create(createReq);
-      childId = created?.sessionId;
-    } else {
-      if (typeof controller.fork !== 'function') {
-        const err = {
-          kind: request.kind,
-          sourceSessionId: session.id,
-          code: 'fork-unavailable',
-          message: 'Host sessionController.fork is unavailable.',
-        };
-        emitEvent('message-edit-rewind/error', err);
-        return { ok: false, ...err };
+
+      if (isSubagentSession({ header: snapshot.header })) {
+        return fail(request.kind, session.id, 'subagent-unsupported', 'Message edit/rewind is not supported in subagent sessions.');
       }
-      // Omit `origin`: Host sessionController.fork accepts omitted origin or "side" only.
-      const forked = await controller.fork({
-        sessionId: session.id,
-        atSeq: boundary.boundarySeq,
-      });
-      childId = forked?.sessionId;
-    }
 
-    if (!childId) {
-      const err = {
-        kind: request.kind,
-        sourceSessionId: session.id,
-        code: 'child-creation-failed',
-        message: 'Fork did not return a child session ID.',
+      if (isRunningSession(ctx, session.id)) {
+        return fail(request.kind, session.id, 'session-running', 'Cannot edit or rewind while the current session is running.');
+      }
+
+      const turns = extractUserTurns(snapshot.events, snapshot.persistedEventCount);
+      let resolved = null;
+      if (request.messageId !== undefined && request.messageId !== null) {
+        const byId = turns.find((t) => t.id === request.messageId);
+        if (byId) resolved = { index: byId.index, turn: byId };
+      } else {
+        resolved = resolveTargetTurn(turns, request.target ?? -1);
+      }
+
+      if (!resolved) {
+        return fail(
+          request.kind,
+          session.id,
+          'target-not-found',
+          `Target turn ${String(request.messageId ?? request.target ?? -1)} not found (session has ${turns.length} user turn(s)).`,
+        );
+      }
+
+      const { index: targetIndex, turn: targetTurn } = resolved;
+      const editedText = request.kind === 'edit' ? String(request.text ?? '').trim() : undefined;
+      if (request.kind === 'edit' && !editedText) {
+        return fail('edit', session.id, 'empty-edit', 'Edited message text must be non-empty.');
+      }
+
+      const boundary = computeRewindBoundary(snapshot.events, targetTurn.eventIndex, snapshot.persistedEventCount);
+      if (!boundary) {
+        return fail(request.kind, session.id, 'boundary-failed', `Could not compute rewind boundary for turn #${targetIndex}.`);
+      }
+
+      const registry = getService(ctx, 'workspaceRegistry');
+      if (!registry || typeof registry.archiveSession !== 'function') {
+        return fail(request.kind, session.id, 'archive-unavailable', 'Host workspaceRegistry.archiveSession is unavailable.');
+      }
+
+      const sourceHeader = { id: session.id, ...snapshot.header };
+      const sessionsSvc = getService(ctx, 'sessions');
+      const liveSource = typeof sessionsSvc?.get === 'function' ? sessionsSvc.get(session.id) : undefined;
+      const titleSvc = getService(ctx, 'sessionTitle');
+      const sourceTitle = (liveSource && typeof titleSvc?.get === 'function' ? titleSvc.get(liveSource)?.title : undefined)
+        ?? extractLatestTitle(snapshot.events);
+      const agentsSvc = getService(ctx, 'agents');
+      const liveSourceAgent = typeof agentsSvc?.get === 'function' ? agentsSvc.get(session.id) : undefined;
+      const sourceModelSelection = (typeof liveSourceAgent?.model?.current === 'function' ? liveSourceAgent.model.current() : undefined)
+        ?? extractModelSelection(snapshot.events);
+      const presetsSvc = getService(ctx, 'agentPresets');
+      const sourcePreset = (liveSource && typeof presetsSvc?.presetForSession === 'function'
+        ? presetsSvc.presetForSession(liveSource)
+        : undefined)
+        ?? snapshot.agentPreset
+        ?? sourceHeader.agentPreset;
+
+      const workspace = await resolveWorkspace(ctx, sourceHeader);
+      const wasPinned = Boolean(
+        Array.isArray(registry.pinnedSessionIds) && registry.pinnedSessionIds.includes(session.id),
+      );
+
+      let childId;
+      if (boundary.isFirstMessageBoundary) {
+        try {
+          const created = await createFirstMessageRewindSession(ctx, sourceHeader, workspace, sourcePreset);
+          if (!created.ok) {
+            return fail(request.kind, session.id, created.code, created.message);
+          }
+          childId = created.sessionId;
+        } catch (error) {
+          return fail(request.kind, session.id, 'fork-failed', error instanceof Error ? error.message : 'Failed to create rewind session.');
+        }
+      } else {
+        const controller = getService(ctx, 'sessionController');
+        if (!controller) {
+          return fail(request.kind, session.id, 'controller-unavailable', 'Host sessionController service is unavailable.');
+        }
+        if (typeof controller.forkSession !== 'function') {
+          return fail(request.kind, session.id, 'fork-unavailable', 'Host sessionController.forkSession is unavailable.');
+        }
+        try {
+          const forked = await controller.forkSession(session.id, () => ({
+            cut: { kind: 'exact', seq: boundary.boundarySeq },
+            meta: {
+              origin: 'rewind',
+              parentSession: sourceHeader.id,
+            },
+          }));
+          childId = forked?.sessionId;
+        } catch (error) {
+          return fail(request.kind, session.id, 'fork-failed', error instanceof Error ? error.message : 'Failed to fork rewind session.');
+        }
+      }
+
+      if (!childId) {
+        return fail(request.kind, session.id, 'child-creation-failed', 'Rewind did not return a child session ID.');
+      }
+
+      const rollbackChild = async () => {
+        try {
+          await registry.archiveSession(childId, { stopActivity: true });
+          return null;
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
       };
-      emitEvent('message-edit-rewind/error', err);
-      return { ok: false, ...err };
+
+      const failWithRollback = async (code, message) => {
+        const rollbackError = await rollbackChild();
+        return fail(
+          request.kind,
+          session.id,
+          code,
+          rollbackError ? `${message} (cleanup failed: ${rollbackError})` : message,
+        );
+      };
+
+      try {
+        await preserveTitle(ctx, childId, sourceTitle);
+        await preserveModelSelection(ctx, childId, sourceModelSelection);
+
+        if (workspace && typeof workspace.insertSessionBefore === 'function') {
+          await workspace.insertSessionBefore(childId, session.id);
+        }
+        if (wasPinned && typeof registry.pinSession === 'function') {
+          await registry.pinSession(childId);
+        }
+      } catch (error) {
+        return failWithRollback('fork-failed', error instanceof Error ? error.message : 'Failed to configure rewind session.');
+      }
+
+      let submitted = false;
+      if (request.kind === 'edit' && editedText) {
+        try {
+          submitted = await submitEditedPrompt(ctx, childId, editedText, options);
+        } catch {
+          submitted = false;
+        }
+        if (!submitted) {
+          return failWithRollback('prompt-failed', 'Failed to submit the edited message to the rewind session.');
+        }
+      }
+
+      try {
+        await registry.archiveSession(session.id);
+      } catch (error) {
+        return failWithRollback('archive-failed', error instanceof Error ? error.message : 'Failed to archive source session.');
+      }
+
+      const result = {
+        kind: request.kind,
+        origin: 'rewind',
+        parentSession: sourceHeader.id,
+        sourceSessionId: session.id,
+        archivedSource: true,
+        preservedPin: wasPinned,
+        title: sourceTitle ?? null,
+        targetIndex,
+        targetSeq: targetTurn.seq,
+        boundarySeq: boundary.boundarySeq,
+        isFirstMessageBoundary: boundary.isFirstMessageBoundary,
+        childSessionId: childId,
+        editedText: editedText ?? null,
+        submitted,
+        turnCount: turns.length,
+      };
+
+      emitEvent('message-edit-rewind/completed', result);
+      return { ok: true, ...result };
+    } finally {
+      inflightSessions.delete(session.id);
     }
-
-    let submitted = false;
-    if (request.kind === 'edit' && editedText) {
-      submitted = await submitEditedPrompt(ctx, childId, editedText);
-    }
-
-    const result = {
-      kind: request.kind,
-      sourceSessionId: session.id,
-      targetIndex,
-      targetSeq: targetTurn.seq,
-      boundarySeq: boundary.boundarySeq,
-      isFirstMessageBoundary: boundary.isFirstMessageBoundary,
-      childSessionId: childId,
-      editedText: editedText ?? null,
-      submitted,
-      turnCount: turns.length,
-    };
-
-    emitEvent('message-edit-rewind/completed', result);
-    return { ok: true, ...result };
   }
 
   function registerHostCommands(scope) {
@@ -643,25 +873,25 @@ export function apply(ctx, config) {
       if (res.kind === 'edit') {
         return {
           kind: 'success',
-          text: `Forked session ${res.childSessionId} before turn #${res.targetIndex}${res.submitted ? ' and submitted the edited prompt.' : '.'}`,
+          text: `Rewound to session ${res.childSessionId} before turn #${res.targetIndex}${res.submitted ? ' and submitted the edited prompt.' : '.'}`,
         };
       }
       return {
         kind: 'success',
-        text: `Forked session ${res.childSessionId} before turn #${res.targetIndex}.`,
+        text: `Rewound to session ${res.childSessionId} before turn #${res.targetIndex}.`,
       };
     };
 
     scope.effect(() => commands.register({
       definitionId: 'dsh-plugin-message-edit-rewind:rewind',
       name: 'rewind',
-      description: 'Rewind conversation into a forked session before a previous user message',
+      description: 'Rewind current conversation to before a previous user message',
       input: { hint: '[list | <n> | -<k>]' },
       handler: async (invocation) => {
         const line = invocation.rawInput?.trim() ? `/rewind ${invocation.rawInput.trim()}` : '/rewind';
         const parsed = parseRewindCommand(line);
         const session = invocation.agent?.session ?? { id: invocation.agent?.id };
-        const res = await executeRequest(session, parsed);
+        const res = await executeRequest(session, parsed, { signal: invocation.signal });
         return toCommandResult(res);
       },
     }), 'message-edit-rewind: /rewind host command');
@@ -669,25 +899,80 @@ export function apply(ctx, config) {
     scope.effect(() => commands.register({
       definitionId: 'dsh-plugin-message-edit-rewind:edit',
       name: 'edit',
-      description: 'Edit a previous user message in a forked session and rerun from that turn',
+      description: 'Edit a previous user message and continue from that turn',
       input: { hint: '[#<n> | -<k>] <new message>' },
+      recordInput: false,
       handler: async (invocation) => {
         const line = invocation.rawInput?.trim() ? `/edit ${invocation.rawInput.trim()}` : '/edit';
         const parsed = parseRewindCommand(line);
         const session = invocation.agent?.session ?? { id: invocation.agent?.id };
-        const res = await executeRequest(session, parsed);
+        const res = await executeRequest(session, parsed, { signal: invocation.signal });
         return toCommandResult(res);
       },
     }), 'message-edit-rewind: /edit host command');
   }
 
+  function registerRpc(scope) {
+    const connection = getService(scope, 'connection');
+    if (!connection?.rpc || typeof connection.rpc.handle !== 'function') return;
+    connection.rpc.handle(RPC_CHANNEL, async (method, payload, signal, peer) => {
+      if (peer?.principal?.kind !== 'owner') {
+        return {
+          ok: false,
+          error: {
+            code: 'forbidden',
+            message: 'Message edit/rewind requires owner access.',
+            details: {},
+          },
+        };
+      }
+      if (method !== 'edit' && method !== 'rewind') {
+        return {
+          ok: false,
+          error: {
+            code: 'invalid-command',
+            message: `Unknown RPC method: ${String(method)}`,
+            details: {},
+          },
+        };
+      }
+      const res = await executeRequest(
+        { id: payload?.sessionId },
+        {
+          kind: method,
+          messageId: payload?.messageId ?? null,
+          target: payload?.target ?? -1,
+          text: payload?.text,
+        },
+        {
+          signal,
+          clientTimeZone: payload?.clientTimeZone,
+        },
+      );
+      if (!res.ok) {
+        return {
+          ok: false,
+          error: {
+            code: res.code ?? 'submit-failed',
+            message: res.message ?? 'Message edit/rewind failed.',
+            details: {},
+          },
+        };
+      }
+      return { ok: true, value: res };
+    });
+  }
+
   if (typeof ctx.inject === 'function') {
     ctx.inject(['commands'], registerHostCommands);
+    ctx.inject(['connection', 'webServer'], registerRpc);
   } else {
     registerHostCommands(ctx);
+    registerRpc(ctx);
   }
 
   ctx.effect?.(() => () => {
     disposed = true;
+    inflightSessions.clear();
   }, 'message-edit-rewind: host lifecycle');
 }
