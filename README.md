@@ -15,7 +15,7 @@
 - **[强制打断对话](plugins/force-interrupt/README.md)** · 让现有「插话」模式真正立即中止当前生成或命令并马上开始新消息，排队模式保持原行为。
 - **[快捷命令面板](plugins/command-palette/README.md)** · 全局快捷键随时呼出命令面板，模糊搜索并快速跳转对话、工作区或常用命令，支持在原生快捷键设置中自由修改键位。
 - **[快捷键方案](plugins/keymap-presets/README.md)** · 在「设置 → 通用设置 → 交互与快捷键」一键切换 DSH 经典、VS Code / Codex 与 JetBrains 三套整套快捷键方案，兼容原生逐条改键。
-- **[工作树工作流](plugins/worktree-flow/README.md)** · 对齐 Codex 桌面端的 Git 工作树体验，支持新会话默认隔离、顶部状态与快速切换，以及本地提交、合回主分支与安全清理。
+- **[工作树工作流](plugins/worktree-flow/README.md)** · 对齐 Codex 桌面端的 Git 工作树体验，支持新会话默认隔离、输入框底部状态与快速切换、工作区未提交变更与分支对比分离，以及合回主目录与安全清理。
 
 ## 快速开始
 
