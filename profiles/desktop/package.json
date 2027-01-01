@@ -12,7 +12,8 @@
     "dsh-plugin-force-interrupt": "file:../../plugins/force-interrupt",
     "dsh-plugin-command-palette": "file:../../plugins/command-palette",
     "dsh-plugin-keymap-presets": "file:../../plugins/keymap-presets",
-    "dsh-plugin-worktree-flow": "file:../../plugins/worktree-flow"
+    "dsh-plugin-worktree-flow": "file:../../plugins/worktree-flow",
+    "dsh-plugin-codex-progress-updates": "file:../../plugins/codex-progress-updates"
   },
   "dsh": {
     "profile": {
@@ -30,7 +31,8 @@
         "dsh-plugin-force-interrupt",
         "dsh-plugin-command-palette",
         "dsh-plugin-keymap-presets",
-        "dsh-plugin-worktree-flow"
+        "dsh-plugin-worktree-flow",
+        "dsh-plugin-codex-progress-updates"
       ]
     }
   }

@@ -1,0 +1,25 @@
+{
+  "name": "dsh-plugin-codex-progress-updates",
+  "version": "0.1.0",
+  "description": "Replace DSH's default progress-updates prompt section with concise Codex-style ongoing progress update guidance",
+  "private": true,
+  "type": "module",
+  "dshCompat": {
+    "dsh": "0.4.0-rc.1",
+    "profiles": [
+      "web",
+      "desktop"
+    ]
+  },
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
