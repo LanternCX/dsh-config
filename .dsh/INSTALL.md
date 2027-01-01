@@ -8,10 +8,11 @@
 | --- | --- | --- |
 | `0.3.0-rc.4` | `dsh-0.3.0-rc.4` | 已发布（指向支持 `rc.4` 的 `main` 提交） |
 | `0.3.0-rc.5` | `dsh-0.3.0-rc.5` | 已发布（指向支持 `rc.5` 的 `main` 提交） |
-| `0.4.0-rc.1` | `dsh-0.4.0-rc.1` | 待本迁移 PR 合并到 `main` 后，在 `main` 上打 tag 发布 |
+| `0.4.0-rc.1` | `dsh-0.4.0-rc.1` | 已发布（指向支持 `0.4.0-rc.1` 的 `main` 提交） |
+| `0.4.0-rc.2` | `dsh-0.4.0-rc.2` | 待本迁移 PR 合并到 `main` 后，在 `main` 上打 tag 发布 |
 
 - 每个 tag 内的 `.dsh/compat.json` 与 `.dsh/preflight.mjs` **只允许精确对应的上游版本**，禁止混装或回退兼容。
-- **发布约定**：每轮上游版本迁移 PR 合并到 `main` 后，在 `main` 对应提交上创建不可变 annotated tag（例如 `git tag -a dsh-0.4.0-rc.1 <main-commit> -m "Release configuration for DeepSeek Harness 0.4.0-rc.1" && git push origin refs/tags/dsh-0.4.0-rc.1`），不在 feature 分支上提前打正式 tag，不移动已发布 tag。
+- **发布约定**：每轮上游版本迁移 PR 合并到 `main` 后，在 `main` 对应提交上创建不可变 annotated tag（例如 `git tag -a dsh-0.4.0-rc.2 <main-commit> -m "Release configuration for DeepSeek Harness 0.4.0-rc.2" && git push origin refs/tags/dsh-0.4.0-rc.2`），不在 feature 分支上提前打正式 tag，不移动已发布 tag。
 
 ## 包含的本地插件
 
@@ -31,7 +32,7 @@
 设目标 profile 为 `<profile>`（`web` 或 `desktop`）：
 
 1. **按本机 DSH 版本定位不可变 Git Tag（主分支入口强制步骤）**：
-   - 在执行任何 `dsh plugin add` 或修改 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 之前，先只读检测本机真实 DSH 版本并定位对应的 `dsh-<version>` tag（如 `0.3.0-rc.4` → `dsh-0.3.0-rc.4`，`0.3.0-rc.5` → `dsh-0.3.0-rc.5`，`0.4.0-rc.1` → `dsh-0.4.0-rc.1`）：
+   - 在执行任何 `dsh plugin add` 或修改 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 之前，先只读检测本机真实 DSH 版本并定位对应的 `dsh-<version>` tag（如 `0.3.0-rc.4` → `dsh-0.3.0-rc.4`，`0.3.0-rc.5` → `dsh-0.3.0-rc.5`，`0.4.0-rc.1` → `dsh-0.4.0-rc.1`，`0.4.0-rc.2` → `dsh-0.4.0-rc.2`）：
      - 已克隆仓库时：
        ```bash
        node .dsh/preflight.mjs --resolve-tag
@@ -74,7 +75,7 @@
    网络受限或已克隆仓库时可直接使用本地文件。
 4. 确认 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 目录存在，先将 `package.json`、`cordis.patch.yml`、`cordis.yml` 和已有锁文件备份到仓库外目录（如 `~/.dsh/backups/`）。
 5. 安装官方插件并同步 `dsh.profile.bundles`：
-   - 对照 `profiles/<profile>/package.json`（与 `.dsh/compat.json` 一致），用 `dsh plugin --profile <profile> add --save-exact <包名>@<版本>` 安装缺失的官方 npm 依赖（如 `@deepseek-ai/dsh-client-ui-sidechat@0.4.0-rc.1`）。缓存完整时可加 `--offline`。
+   - 对照 `profiles/<profile>/package.json`（与 `.dsh/compat.json` 一致），用 `dsh plugin --profile <profile> add --save-exact <包名>@<版本>` 安装缺失的官方 npm 依赖（如 `@deepseek-ai/dsh-client-ui-sidechat@0.4.0-rc.2`）。缓存完整时可加 `--offline`。
    - 重新读取本机 `package.json`，将缺失的官方 `dsh.profile.bundles` 按仓库顺序追加，保留其他条目（Desktop 必须保留 `@deepseek-ai/dsh-desktop-host` 及本机已有桌面扩展），不重复注册。内置组合包无需下载。
 6. 安装本地自定义插件组合包（具体细节见各自 `INSTALL.md`）：
    - **跨会话记忆**（[plugins/memory/INSTALL.md](../plugins/memory/INSTALL.md)）：在线安装时将 `plugins/memory/` 的 4 个文件保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/memory/`），已克隆仓库时可直接使用本地绝对路径；执行 `dsh plugin --profile <profile> add <本地 plugins/memory 目录路径>` 安装 `dsh-plugin-local-memory`。

@@ -1,6 +1,6 @@
 # 安装工作树工作流插件（`dsh-plugin-worktree-flow`）
 
-> 兼容版本：DSH `0.4.0-rc.1`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)），基于官方 `@deepseek-ai/dsh-experimental-forge-bundle`。安装前请先执行 `node .dsh/preflight.mjs --profile <profile>`，版本不匹配（如 `0.3.0-rc.5`）时立即中止。
+> 兼容版本：DSH `0.4.0-rc.2`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)），基于官方 `@deepseek-ai/dsh-experimental-forge-bundle`。安装前请先执行 `node .dsh/preflight.mjs --profile <profile>`，版本不匹配（如 `0.4.0-rc.1`）时立即中止。
 
 ## 运行文件
 
@@ -45,6 +45,6 @@
 # Host/Client 单元测试（工作区 Diff、分支对比分离、symlink/FIFO 安全、特殊路径解析与运行态保护）
 node --test plugins/worktree-flow/index.test.mjs
 
-# 隔离 DSH_HOME 下的真实 DSH Web 0.4.0-rc.1 Chrome E2E（验证底部入口、Diff 分离与工作树切换）
+# 隔离 DSH_HOME 下的真实 DSH Web 0.4.0-rc.2 Chrome E2E（验证底部入口、Diff 分离与工作树切换）
 node plugins/worktree-flow/e2e.mjs
 ```
