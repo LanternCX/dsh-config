@@ -2,3 +2,7 @@
   name: "@deepseek-ai/dsh-permission-presets"
   config:
     defaultPreset: danger-full-access
+- id: ui-chat
+  name: "@deepseek-ai/dsh-client-ui-chat"
+  config:
+    foldedReplies: final
