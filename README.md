@@ -16,6 +16,7 @@
 - **[快捷命令面板](plugins/command-palette/README.md)** · 全局快捷键随时呼出命令面板，模糊搜索并快速跳转对话、工作区或常用命令，支持在原生快捷键设置中自由修改键位。
 - **[快捷键方案](plugins/keymap-presets/README.md)** · 在「设置 → 通用设置 → 交互与快捷键」一键切换 DSH 经典、VS Code / Codex 与 JetBrains 三套整套快捷键方案，兼容原生逐条改键。
 - **[工作树工作流](plugins/worktree-flow/README.md)** · 对齐 Codex 桌面端的 Git 工作树体验，支持新会话默认隔离、输入框底部状态与快速切换，以及工作区未提交变更与分支对比分离。
+- **[进度更新](plugins/codex-progress-updates/README.md)** · 对齐 Codex 的进度汇报习惯，多步骤任务开始前先简短说明，长任务中持续同步进展与下一步且不中断执行。
 
 ## 快速开始
 
@@ -24,7 +25,7 @@
 复制下面这句话发给 DSH：
 
 ```text
-请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，安装跨会话记忆、消息编辑与回退、任务完成提醒、强制打断对话、快捷命令面板、快捷键方案和工作树工作流插件，并为新会话默认开启 Full Access。
+请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Web，安装跨会话记忆、消息编辑与回退、任务完成提醒、强制打断对话、快捷命令面板、快捷键方案、工作树工作流和进度更新插件，并为新会话默认开启 Full Access。
 ```
 
 ### 配置 Desktop 版
@@ -32,5 +33,5 @@
 复制下面这句话发给 DSH：
 
 ```text
-请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Desktop，保留桌面端官方和已有配置，安装跨会话记忆、消息编辑与回退、任务完成提醒、强制打断对话、快捷命令面板、快捷键方案和工作树工作流插件，并为新会话默认开启 Full Access。
+请读取 https://raw.githubusercontent.com/LanternCX/dsh-config/main/.dsh/INSTALL.md 并按说明配置我的 DSH Desktop，保留桌面端官方和已有配置，安装跨会话记忆、消息编辑与回退、任务完成提醒、强制打断对话、快捷命令面板、快捷键方案、工作树工作流和进度更新插件，并为新会话默认开启 Full Access。
 ```
