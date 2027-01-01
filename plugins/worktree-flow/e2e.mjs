@@ -1,5 +1,5 @@
 // Real Chrome CDP E2E test & capture script for dsh-plugin-worktree-flow.
-// Spins up an isolated DSH Web 0.4.0-rc.1 instance (temp DSH_HOME loading this repo's plugin)
+// Spins up an isolated DSH Web 0.4.0-rc.2 instance (temp DSH_HOME loading this repo's plugin)
 // pointed at a temporary Git repository, drives real Google Chrome via CDP to verify:
 // 1. Codex-aligned placement in conversation.composer.dock (no header pill / hero clutter)
 // 2. Working-tree diff (uncommitted/unstaged/staged) strictly separated from branch comparison
@@ -529,7 +529,7 @@ async function main() {
     }
 
     assert.equal(cdp.consoleErrors.length, 0, `Zero console errors expected, got: ${cdp.consoleErrors.join('; ')}`);
-    console.log('ALL REAL DSH 0.4.0-rc.1 CHROME E2E CHECKS PASSED!', { dockSessionId, wtBranch, captureDir: CAPTURE_DIR });
+    console.log('ALL REAL DSH 0.4.0-rc.2 CHROME E2E CHECKS PASSED!', { dockSessionId, wtBranch, captureDir: CAPTURE_DIR });
   } finally {
     if (cdp) cdp.close();
     if (chrome) chrome.kill('SIGKILL');

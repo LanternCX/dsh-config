@@ -1,6 +1,6 @@
 # 安装快捷命令面板插件（`dsh-plugin-command-palette`）
 
-兼容版本：DSH `0.4.0-rc.1`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)）。本插件为客户端优先组合包，Host 入口仅用于挂载，前端通过 DSH 原生 `shell.overlay`、`shortcuts`、`sessions`、`workspaces`、`uiWorkspace`、`layout` 与 `@deepseek-ai/dsh-client-ui-primitives/client` 实现。
+本插件为客户端优先组合包，Host 入口仅用于挂载，前端通过 DSH 原生 `shell.overlay`、`shortcuts`、`sessions`、`workspaces`、`uiWorkspace`、`layout` 与 `@deepseek-ai/dsh-client-ui-primitives/client` 实现。精确支持的上游 DSH 版本与适用 profile 以 [`.dsh/compat.json`](../../.dsh/compat.json) 和本插件 [`package.json`](./package.json) 的 `dshCompat` 为准（完整 tag 定位与跨端安装流程见 [`.dsh/INSTALL.md`](../../.dsh/INSTALL.md)）。
 
 ## 包含文件
 
@@ -20,7 +20,7 @@
 2. 备份 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 下的 `package.json`、`cordis.patch.yml` 及锁文件。
 3. 获取插件文件：
    - 已克隆仓库时，可直接使用本地目录 `<repo>/plugins/command-palette`。
-   - 在线安装时，以 `https://raw.githubusercontent.com/LanternCX/dsh-config/main/` 为根，将 `plugins/command-palette/{package.json,cordis.patch.yml,index.mjs,client.js}` 保存到 `${DSH_HOME:-$HOME/.dsh}/plugins/command-palette/`。
+   - 在线安装时，先按 [`.dsh/INSTALL.md`](../../.dsh/INSTALL.md) 定位匹配本机 DSH 版本的不可变 tag `<tag>`，再以 `https://raw.githubusercontent.com/LanternCX/dsh-config/<tag>/` 为根，将 `plugins/command-palette/{package.json,cordis.patch.yml,index.mjs,client.js}` 保存到 `${DSH_HOME:-$HOME/.dsh}/plugins/command-palette/`。
 4. 执行安装：
    ```bash
    dsh plugin --profile <profile> add <本地 plugins/command-palette 目录路径>
@@ -42,7 +42,7 @@
   - `desktop:macos`：`⌘⇧P`（`KeyP` + `primary` + `shift`）
   - `desktop:windows` / `desktop:linux`：`Ctrl+Shift+P`（`KeyP` + `primary` + `shift`）
   - `web:linux`：因 DSH 浏览器键位白名单限制未设默认值，可在原生「快捷键」设置中自行绑定。
-- **内置命令**：全部基于 DSH 0.4.0-rc.1 公开客户端 API（切换普通可用会话、新建对话、切换左侧边栏、返回当前对话、切换工作区）。
+- **内置命令**：全部基于 DSH 公开客户端 API（切换普通可用会话、新建对话、切换左侧边栏、返回当前对话、切换工作区）。
 
 ## 本地测试
 

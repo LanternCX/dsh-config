@@ -1,10 +1,10 @@
 # 安装工作树工作流插件（`dsh-plugin-worktree-flow`）
 
-> 兼容版本：DSH `0.4.0-rc.1`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)），基于官方 `@deepseek-ai/dsh-experimental-forge-bundle`。安装前请先执行 `node .dsh/preflight.mjs --profile <profile>`，版本不匹配（如 `0.3.0-rc.5`）时立即中止。
+> 版本门禁：精确支持的上游 DSH 版本与适用 profile 以 [`.dsh/compat.json`](../../.dsh/compat.json) 和本插件 [`package.json`](./package.json) 的 `dshCompat` 为准（完整 tag 定位与跨端安装流程见 [`.dsh/INSTALL.md`](../../.dsh/INSTALL.md)），基于官方 `@deepseek-ai/dsh-experimental-forge-bundle`。安装前必须先执行 `node .dsh/preflight.mjs --profile <profile>`（`<profile>` 为 `web` 或 `desktop`），版本不匹配或无法识别时立即中止，禁止执行 `dsh plugin add` 或修改目标 profile。
 
 ## 运行文件
 
-在线安装时，从 `https://raw.githubusercontent.com/LanternCX/dsh-config/main/plugins/worktree-flow/` 获取以下 4 个文件并保存到本机目录（如 `~/.dsh/plugins/worktree-flow/`）：
+在线安装时，先按 [`.dsh/INSTALL.md`](../../.dsh/INSTALL.md) 定位匹配本机 DSH 版本的不可变 tag `<tag>`，再从 `https://raw.githubusercontent.com/LanternCX/dsh-config/<tag>/plugins/worktree-flow/` 获取以下 4 个文件并保存到本机目录（如 `~/.dsh/plugins/worktree-flow/`）：
 
 - `package.json`：插件清单、客户端注入依赖与组合包声明
 - `index.mjs`：Host 侧工作树状态、只读工作区/分支 Diff 与切换/新建工作树接口
@@ -45,6 +45,6 @@
 # Host/Client 单元测试（工作区 Diff、分支对比分离、symlink/FIFO 安全、特殊路径解析与运行态保护）
 node --test plugins/worktree-flow/index.test.mjs
 
-# 隔离 DSH_HOME 下的真实 DSH Web 0.4.0-rc.1 Chrome E2E（验证底部入口、Diff 分离与工作树切换）
+# 隔离 DSH_HOME 下的真实 DSH Web Chrome E2E（验证底部入口、Diff 分离与工作树切换）
 node plugins/worktree-flow/e2e.mjs
 ```
