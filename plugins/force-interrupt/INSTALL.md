@@ -6,13 +6,13 @@
 
 ## 安装与启用方式
 
-> 兼容版本：DSH `0.4.0-rc.2`（Web / Desktop，版本清单见 [`.dsh/compat.json`](../../.dsh/compat.json)）。安装前必须先执行 `node .dsh/preflight.mjs --profile <profile>`（`<profile>` 为 `web` 或 `desktop`），版本不匹配或无法识别时立即中止，禁止执行 `dsh plugin add` 或修改目标 profile。通过后确认 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 存在并备份 `package.json`、`cordis.patch.yml` 及锁文件；不要改动未请求的另一端 profile、覆盖模型凭据或改变已有会话权限。
+> 版本门禁：精确支持的上游 DSH 版本与适用 profile 以 [`.dsh/compat.json`](../../.dsh/compat.json) 和本插件 [`package.json`](./package.json) 的 `dshCompat` 为准（完整 tag 定位与跨端安装流程见 [`.dsh/INSTALL.md`](../../.dsh/INSTALL.md)）。安装前必须先执行 `node .dsh/preflight.mjs --profile <profile>`（`<profile>` 为 `web` 或 `desktop`），版本不匹配或无法识别时立即中止，禁止执行 `dsh plugin add` 或修改目标 profile。通过后确认 `${DSH_HOME:-$HOME/.dsh}/profiles/<profile>` 存在并备份 `package.json`、`cordis.patch.yml` 及锁文件；不要改动未请求的另一端 profile、覆盖模型凭据或改变已有会话权限。
 
 ### 方式一：作为 DSH 组合包安装（推荐）
 
 **在线安装（无本地仓库时）**：
 
-1. 以 `https://raw.githubusercontent.com/LanternCX/dsh-config/main/plugins/force-interrupt/` 为根，下载以下 3 个文件并保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/force-interrupt/`）：
+1. 先按 [`.dsh/INSTALL.md`](../../.dsh/INSTALL.md) 定位并切换到匹配本机 DSH 版本的不可变 tag `<tag>`，再以 `https://raw.githubusercontent.com/LanternCX/dsh-config/<tag>/plugins/force-interrupt/` 为根，下载以下 3 个文件并保存到本机目录（如 `${DSH_HOME:-$HOME/.dsh}/plugins/force-interrupt/`）：
    - `package.json`
    - `index.mjs`
    - `cordis.patch.yml`
@@ -69,7 +69,7 @@ dsh --profile web --patch ./profiles/web/force-interrupt.patch.yml --no-open
 
 - **不可中止工具**：`dsh-tools/batch.ts` 会 drain 已启动的工具；若某工具忽略 `AbortSignal`，新 turn 需等该工具返回后启动。
 - **极早 `preStep` 阶段打断**：若在旧 turn 尚未落盘 `step/start`（系统提示词组装阶段）的极短窗口内打断，`ReactLoopAgent` 的 `returnClaims()` 会把旧 turn 未进入 step 的消息退回 `next-turn` 队首；此时新消息仍优先在下一 turn 执行，被退回的旧消息会留在队列中随后执行。
-- **非官方拦截钩子**：由于 DSH `0.4.0-rc.2` 未提供官方 `session/pre-prompt` waterfall 钩子，本插件采用运行时包装 `sessionController.prompt` / `subagents.prompt`，升级 DSH 大版本后需重新运行测试验证。
+- **非官方拦截钩子**：在 DSH 未提供官方 `session/pre-prompt` waterfall 钩子的前提下，本插件采用运行时包装 `sessionController.prompt` / `subagents.prompt`；升级上游 DSH 版本后需重新运行测试验证。
 
 ## 验证与卸载
 
