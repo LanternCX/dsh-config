@@ -4,7 +4,7 @@
   "description": "Host and Web Client plugin for in-place editing, rewinding, and forking user messages",
   "type": "module",
   "dshCompat": {
-    "dsh": "0.4.0-rc.1",
+    "dsh": "0.4.0-rc.2",
     "profiles": [
       "web",
       "desktop"

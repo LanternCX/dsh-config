@@ -1,19 +1,20 @@
 {
-  "dshVersion": "0.4.0-rc.1",
-  "releaseTag": "dsh-0.4.0-rc.1",
+  "dshVersion": "0.4.0-rc.2",
+  "releaseTag": "dsh-0.4.0-rc.2",
   "supportedVersions": [
-    "0.4.0-rc.1"
+    "0.4.0-rc.2"
   ],
   "releaseTags": {
     "0.3.0-rc.4": "dsh-0.3.0-rc.4",
     "0.3.0-rc.5": "dsh-0.3.0-rc.5",
-    "0.4.0-rc.1": "dsh-0.4.0-rc.1"
+    "0.4.0-rc.1": "dsh-0.4.0-rc.1",
+    "0.4.0-rc.2": "dsh-0.4.0-rc.2"
   },
   "profiles": [
     "web",
     "desktop"
   ],
   "officialPackages": {
-    "@deepseek-ai/dsh-client-ui-sidechat": "0.4.0-rc.1"
+    "@deepseek-ai/dsh-client-ui-sidechat": "0.4.0-rc.2"
   }
 }
